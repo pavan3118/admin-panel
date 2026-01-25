@@ -9,6 +9,7 @@ const Footer = () => {
           <div className="font-bold text-xl mb-4">
             <span className="text-white">Advance</span>
             <span className="text-sos-red">SOS</span>
+            <span className="text-white"> Max</span>
           </div>
           <p className="text-sos-lightgray text-sm">
             A next-generation emergency response platform designed for the future – 
@@ -16,26 +17,7 @@ const Footer = () => {
           </p>
         </div>
         
-        <div className="flex gap-8 md:gap-6">
-          <div>
-            <h3 className="text-white font-semibold mb-3">Platform</h3>
-            <ul className="space-y-2 text-sm text-sos-lightgray">
-              <li><a href="#features" className="hover:text-sos-red transition-colors">Features</a></li>
-              <li><a href="#tech" className="hover:text-sos-red transition-colors">Technology</a></li>
-              <li><a href="#vision" className="hover:text-sos-red transition-colors">Vision</a></li>
-            </ul>
-          </div>
-          
-          <div>
-            <h3 className="text-white font-semibold mb-3">Follow Us</h3>
-            <ul className="space-y-2 text-sm text-sos-lightgray">
-              <li><a href="#" className="hover:text-sos-red transition-colors">Twitter</a></li>
-              <li><a href="#" className="hover:text-sos-red transition-colors">LinkedIn</a></li>
-              <li><a href="#" className="hover:text-sos-red transition-colors">Facebook</a></li>
-              <li><a href="#" className="hover:text-sos-red transition-colors">Instagram</a></li>
-            </ul>
-          </div>
-          
+        <div>
           <div>
             <h3 className="text-white font-semibold mb-3">Contact</h3>
             <p className="text-sos-lightgray text-sm mb-2">advancesossystem@gmail.com</p>
@@ -51,7 +33,7 @@ const Footer = () => {
       </div>
       
       <div className="container mt-8 pt-8 border-t border-gray-800 text-sos-lightgray text-sm flex flex-col md:flex-row justify-between items-center">
-        <p>&copy; {new Date().getFullYear()} Advance SOS. All rights reserved.</p>
+        <p>&copy; {new Date().getFullYear()} Advance SOS Max. All rights reserved.</p>
         <div className="flex space-x-6 mt-4 md:mt-0">
           <a href="#" className="hover:text-sos-red transition-colors">Privacy Policy</a>
           <a href="#" className="hover:text-sos-red transition-colors">Terms of Service</a>

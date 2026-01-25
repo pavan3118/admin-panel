@@ -1,6 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import Particles from '@/components/ui/particles';
-import NeuralNetwork from '@/components/ui/neural-network';
 import HolographicCard from '@/components/ui/holographic-card';
 import { Button } from '@/components/ui/button';
 import { useNavigate } from 'react-router-dom';
@@ -58,8 +56,6 @@ const Index = () => {
 
   return (
     <div className="min-h-screen bg-black text-white flex items-center justify-center relative overflow-hidden">
-      <Particles count={100} />
-      <NeuralNetwork nodes={32} />
       
       {/* Location Permission Dialog */}
       {showLocationPermission && (
@@ -83,7 +79,7 @@ const Index = () => {
             <HolographicCard className="h-full">
               <div className="flex flex-col items-start gap-6 p-8">
                 <h1 className="text-4xl font-extrabold bg-gradient-to-br from-cyan-400 to-blue-600 bg-clip-text text-transparent mb-2">
-                  World-Class SOS Admin Panel
+                  Advance SOS Max
                 </h1>
                 <p className="text-lg text-gray-300 mb-6">
                   Experience the future of emergency management with AI, real-time 3D, and next-gen UI. 

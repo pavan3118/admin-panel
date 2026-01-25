@@ -21,12 +21,17 @@ const SystemStatusPanel: React.FC = () => {
   const [network, setNetwork] = useState(0);
 
   useEffect(() => {
+    // ✅ PERFORMANCE FIX: Increased from 2s to 5s to reduce re-renders
     const interval = setInterval(() => {
       setCpu(Math.random() * 100);
       setMemory(Math.random() * 100);
       setNetwork(Math.random() * 1000);
-    }, 2000);
-    return () => clearInterval(interval);
+    }, 5000);
+    return () => {
+      if (interval) {
+        clearInterval(interval);
+      }
+    };
   }, []);
 
   return (

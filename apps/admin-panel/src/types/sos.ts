@@ -28,9 +28,53 @@ export interface SOSEvent {
   app_version: string | null;
   created_at: string;
   user?: {
-    name: string;
-    phone: string;
-    email: string;
+    // Core identity fields
+    id?: string;
+    email?: string | null;
+    full_name?: string | null;
+    first_name?: string | null;
+    last_name?: string | null;
+    name?: string | null;
+    // Phone fields
+    phone?: string | null;
+    phone_number?: string | null;
+    // Emergency contact information
+    emergency_contact_name?: string | null;
+    emergency_contact_phone?: string | null;
+    emergency_contact_relationship?: string | null;
+    // Role and type
+    role?: string | null;
+    user_type?: string | null;
+    // Personal information
+    blood_group?: string | null;
+    date_of_birth?: string | null;
+    address?: string | null;
+    emergency_notes?: string | null;
+    // Location
+    latitude?: number | null;
+    longitude?: number | null;
+    // Status flags
+    is_active?: boolean | null;
+    is_available?: boolean | null;
+    is_verified?: boolean | null;
+    // Onboarding status
+    onboarding_completed?: boolean | null;
+    personal_info_completed?: boolean | null;
+    pin_created?: boolean | null;
+    permissions_granted?: boolean | null;
+    // Preferences and device info
+    emergency_preferences?: any;
+    device_info?: any;
+    fcm_token?: string | null;
+    // Activity tracking
+    last_activity?: string | null;
+    last_active_at?: string | null;
+    // Timestamps
+    created_at?: string | null;
+    updated_at?: string | null;
+    // Display-friendly computed fields
+    displayName?: string;
+    displayPhone?: string;
   };
   assigned_helper?: {
     id: string;
@@ -73,17 +117,29 @@ export interface Helper {
 export interface Responder {
   id: string;
   user_id: string;
-  name: string;
-  phone: string;
-  organization: string;
-  department: string;
+  name?: string;
+  phone?: string;
+  organization?: string;
+  organization_name?: string;
+  badge_number?: string;
+  vehicle_type?: 'ambulance' | 'police' | 'fire' | 'other';
+  department?: string;
   latitude: number;
   longitude: number;
-  status: HelperStatus;
-  emergency_types: EmergencyType[];
-  is_verified: boolean;
-  created_at: string;
-  updated_at: string;
+  status?: HelperStatus;
+  emergency_types?: EmergencyType[];
+  is_verified?: boolean;
+  is_available?: boolean;
+  is_on_duty?: boolean;
+  verification_status?: 'pending' | 'verified' | 'rejected';
+  rating?: number;
+  total_responses?: number;
+  accuracy?: number;
+  speed?: number;
+  heading?: number;
+  location_updated_at?: string;
+  created_at?: string;
+  updated_at?: string;
   user?: {
     email: string;
     avatar_url: string | null;

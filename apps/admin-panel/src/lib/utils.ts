@@ -39,8 +39,39 @@ export function formatFileSize(bytes: number): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 }
 
+/**
+ * Safely parse a date from database (handles UTC/ISO format properly)
+ * Ensures consistent date parsing regardless of format
+ */
+export function parseDatabaseDate(dateString: string | Date | null | undefined): Date {
+  if (!dateString) {
+    return new Date(); // Return current date if null/undefined
+  }
+  
+  // If it's already a Date object, return it
+  if (dateString instanceof Date) {
+    return dateString;
+  }
+  
+  // If it's a string, parse it
+  // Supabase returns ISO 8601 format (UTC), which JavaScript Date handles correctly
+  // But we need to ensure it's treated as UTC, not local time
+  const date = new Date(dateString);
+  
+  // Validate the date
+  if (isNaN(date.getTime())) {
+    console.warn(`Invalid date string: ${dateString}, using current date`);
+    return new Date();
+  }
+  
+  return date;
+}
+
+/**
+ * Format date for display (uses local timezone)
+ */
 export function formatDate(date: string | Date): string {
-  const d = new Date(date);
+  const d = parseDatabaseDate(date);
   return d.toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'short',
@@ -50,9 +81,73 @@ export function formatDate(date: string | Date): string {
   });
 }
 
+/**
+ * Format date and time for display
+ */
+export function formatDateTime(date: string | Date): string {
+  const d = parseDatabaseDate(date);
+  return d.toLocaleString('en-US', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true
+  });
+}
+
+/**
+ * Format date and time in UTC to match Supabase display format
+ * This ensures frontend timestamps match backend/Supabase timestamps exactly
+ */
+export function formatDateTimeUTC(date: string | Date): string {
+  const d = parseDatabaseDate(date);
+  // Format to match Supabase: "YYYY-MM-DD HH:MM:SS.mmm+00" or similar readable format
+  const year = d.getUTCFullYear();
+  const month = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  const hours = String(d.getUTCHours()).padStart(2, '0');
+  const minutes = String(d.getUTCMinutes()).padStart(2, '0');
+  const seconds = String(d.getUTCSeconds()).padStart(2, '0');
+  const milliseconds = String(d.getUTCMilliseconds()).padStart(3, '0');
+  
+  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}.${milliseconds}+00`;
+}
+
+/**
+ * Format date in UTC for display (readable format matching Supabase style)
+ */
+export function formatDateUTC(date: string | Date): string {
+  const d = parseDatabaseDate(date);
+  return d.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    timeZone: 'UTC'
+  });
+}
+
+/**
+ * Format time in UTC for display (readable format)
+ */
+export function formatTimeUTC(date: string | Date): string {
+  const d = parseDatabaseDate(date);
+  return d.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+    timeZone: 'UTC'
+  }) + ' UTC';
+}
+
+/**
+ * Format relative time
+ */
 export function formatRelativeTime(date: string | Date): string {
   const now = new Date();
-  const past = new Date(date);
+  const past = parseDatabaseDate(date);
   const diffInSeconds = Math.floor((now.getTime() - past.getTime()) / 1000);
 
   if (diffInSeconds < 60) return 'Just now';
@@ -61,6 +156,41 @@ export function formatRelativeTime(date: string | Date): string {
   if (diffInSeconds < 2592000) return `${Math.floor(diffInSeconds / 86400)}d ago`;
   
   return formatDate(date);
+}
+
+/**
+ * Calculate duration between two dates in minutes
+ * Returns 0 if dates are invalid or endDate is before startDate
+ */
+export function calculateDurationMinutes(startDate: string | Date | null | undefined, endDate: string | Date | null | undefined): number {
+  if (!startDate || !endDate) {
+    return 0;
+  }
+  
+  const start = parseDatabaseDate(startDate);
+  const end = parseDatabaseDate(endDate);
+  
+  // Validate dates
+  if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+    console.warn('Invalid dates for duration calculation:', { startDate, endDate });
+    return 0;
+  }
+  
+  // If end is before start, return 0 (invalid duration)
+  if (end.getTime() < start.getTime()) {
+    console.warn('End date is before start date:', { 
+      start: start.toISOString(), 
+      end: end.toISOString(),
+      startDate,
+      endDate
+    });
+    return 0;
+  }
+  
+  const diffInMs = end.getTime() - start.getTime();
+  const diffInMinutes = Math.round(diffInMs / 60000);
+  
+  return diffInMinutes;
 }
 
 export function generateId(): string {

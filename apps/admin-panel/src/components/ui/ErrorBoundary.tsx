@@ -19,7 +19,18 @@ class ErrorBoundary extends Component<Props, State> {
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error("Uncaught error:", error, errorInfo);
+    console.error("❌ ErrorBoundary caught an error:", error);
+    console.error("❌ Error message:", error.message);
+    console.error("❌ Error details:", errorInfo);
+    console.error("❌ Error stack:", error.stack);
+    console.error("❌ Component stack:", errorInfo.componentStack);
+    
+    // Log to window for debugging
+    (window as any).__LAST_ERROR__ = {
+      error: error.message,
+      stack: error.stack,
+      componentStack: errorInfo.componentStack
+    };
   }
 
   public render() {

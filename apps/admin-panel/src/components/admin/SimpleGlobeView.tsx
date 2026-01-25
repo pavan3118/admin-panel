@@ -119,13 +119,17 @@ const SimpleGlobeView: React.FC<GlobeViewProps> = ({ isVisible, onClose, alerts 
     return () => clearInterval(interval);
   }, [controls.autoRotate]);
 
-  // Update time
+  // Update time (optimized: every 5 seconds instead of 1 second)
   useEffect(() => {
     const timer = setInterval(() => {
       setCurrentTime(new Date());
-    }, 1000);
+    }, 5000);
 
-    return () => clearInterval(timer);
+    return () => {
+      if (timer) {
+        clearInterval(timer);
+      }
+    };
   }, []);
 
   const drawGlobe = (ctx: CanvasRenderingContext2D, width: number, height: number) => {

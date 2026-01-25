@@ -77,7 +77,7 @@ const FeaturesSection = () => {
           </h2>
           <div className="w-20 h-1 bg-sos-red mb-6"></div>
           <p className="text-sos-lightgray max-w-2xl text-lg">
-            Discover the powerful capabilities that make Advance SOS the most comprehensive emergency response system available.
+            Discover the powerful capabilities that make Advance SOS Max the most comprehensive emergency response system available.
           </p>
         </div>
         

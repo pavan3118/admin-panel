@@ -4,6 +4,13 @@ import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
 import "./index.css";
 import { addSecurityHeaders } from "./utils/csp";
+import { supabase } from "./lib/supabase";
+
+// Expose Supabase client to window for console diagnostic scripts
+if (typeof window !== 'undefined') {
+  (window as any).supabase = supabase;
+  console.log('💡 Supabase client exposed to window.supabase for diagnostic scripts');
+}
 
 // Initialize security measures only in production
 if (import.meta.env.PROD) {

@@ -10,7 +10,12 @@ export const MAPBOX_CONFIG = {
   style: 'mapbox://styles/mapbox/satellite-v9',
   darkStyle: 'mapbox://styles/mapbox/dark-v11',
   lightStyle: 'mapbox://styles/mapbox/light-v11',
-  streetStyle: 'mapbox://styles/mapbox/streets-v12'
+  streetStyle: 'mapbox://styles/mapbox/streets-v12',
+  satelliteStyle: 'mapbox://styles/mapbox/satellite-v9',
+  satelliteStreetsStyle: 'mapbox://styles/mapbox/satellite-streets-v12',
+  // Note: Mapbox doesn't have a dedicated terrain view like Google Maps
+  // But we can use satellite with terrain visualization
+  terrainStyle: 'mapbox://styles/mapbox/outdoors-v12' // Outdoors style with terrain
 };
 
 // Validate Mapbox configuration
@@ -32,10 +37,13 @@ export const validateMapboxConfig = () => {
 
 // Mapbox styles configuration
 export const MAPBOX_STYLES = {
-  satellite: MAPBOX_CONFIG.style,
+  satellite: MAPBOX_CONFIG.satelliteStyle,
+  satelliteStreets: MAPBOX_CONFIG.satelliteStreetsStyle,
   dark: MAPBOX_CONFIG.darkStyle,
   light: MAPBOX_CONFIG.lightStyle,
-  street: MAPBOX_CONFIG.streetStyle
+  street: MAPBOX_CONFIG.streetStyle,
+  terrain: MAPBOX_CONFIG.terrainStyle,
+  outdoors: MAPBOX_CONFIG.terrainStyle
 };
 
 // Mapbox clustering configuration

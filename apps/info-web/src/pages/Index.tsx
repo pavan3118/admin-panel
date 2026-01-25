@@ -4,7 +4,7 @@ import Navbar from '@/components/layout/Navbar';
 import Footer from '@/components/layout/Footer';
 import HeroSection from '@/components/sections/HeroSection';
 import FeaturesSection from '@/components/sections/FeaturesSection';
-import TechStackSection from '@/components/sections/TechStackSection';
+import HowItWorksSection from '@/components/sections/HowItWorksSection';
 import VisionSection from '@/components/sections/VisionSection';
 
 const Index = () => {
@@ -14,7 +14,7 @@ const Index = () => {
       <main>
         <HeroSection />
         <FeaturesSection />
-        <TechStackSection />
+        <HowItWorksSection />
         <VisionSection />
       </main>
       <Footer />

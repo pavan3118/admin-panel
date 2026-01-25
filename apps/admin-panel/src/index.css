@@ -2,6 +2,37 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Blinking animation for active SOS alerts */
+@keyframes blink-alert {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.6;
+    transform: scale(1.05);
+  }
+}
+
+@keyframes pulse-glow {
+  0%, 100% {
+    text-shadow: 0 0 10px rgba(239, 68, 68, 0.8);
+    opacity: 1;
+  }
+  50% {
+    text-shadow: 0 0 20px rgba(239, 68, 68, 1), 0 0 30px rgba(239, 68, 68, 0.6);
+    opacity: 0.9;
+  }
+}
+
+.blink-active-sos {
+  animation: blink-alert 1.5s ease-in-out infinite;
+}
+
+.pulse-glow-red {
+  animation: pulse-glow 2s ease-in-out infinite;
+}
+
 @layer base {
   :root {
     --background: 0 0% 100%;
@@ -240,6 +271,66 @@
   /* Animated Border */
   .border-glow {
     position: relative;
+  }
+
+  /* Browser Zoom Support - Optimized for 75% zoom */
+  html {
+    zoom: 1;
+    -webkit-text-size-adjust: 100%;
+    -moz-text-size-adjust: 100%;
+    -ms-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  /* Ensure text remains readable at different zoom levels */
+  body {
+    font-size: clamp(14px, 1.33vw, 16px);
+  }
+
+  /* Leaflet Attribution Fix - Prevent text truncation */
+  .leaflet-bottom.leaflet-left {
+    max-width: calc(100% - 40px) !important;
+    overflow: visible !important;
+    white-space: normal !important;
+    word-wrap: break-word !important;
+    padding-right: 10px !important;
+  }
+
+  .leaflet-control-attribution {
+    font-size: 10px !important;
+    line-height: 1.2 !important;
+    padding: 2px 4px !important;
+    max-width: 100% !important;
+    white-space: normal !important;
+    word-wrap: break-word !important;
+    background: rgba(255, 255, 255, 0.8) !important;
+    border-radius: 2px !important;
+  }
+
+  /* Scale control positioning to avoid overlap */
+  .leaflet-bottom.leaflet-right {
+    margin-right: 10px !important;
+  }
+
+  /* Map container adjustments for zoom */
+  .map-container,
+  .leaflet-container {
+    width: 100% !important;
+    height: 100% !important;
+    font-size: inherit !important;
+  }
+
+  /* Responsive text sizing for zoom levels */
+  @media screen {
+    .text-xs {
+      font-size: clamp(11px, 1vw, 13px) !important;
+    }
+    .text-sm {
+      font-size: clamp(12px, 1.1vw, 14px) !important;
+    }
+    .text-base {
+      font-size: clamp(14px, 1.3vw, 16px) !important;
+    }
   }
 
   .border-glow::before {

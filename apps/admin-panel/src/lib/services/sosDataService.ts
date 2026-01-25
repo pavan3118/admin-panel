@@ -2,6 +2,115 @@ import { supabase } from '../supabase';
 
 // Comprehensive SOS Data Service for Admin Panel
 export class SOSDataService {
+  /**
+   * Helper function to enrich SOS alerts with user information from users table
+   */
+  static async enrichAlertsWithUserData(alerts: any[]): Promise<any[]> {
+    try {
+      if (!alerts || alerts.length === 0) return alerts;
+
+      // Get unique user IDs from alerts
+      const userIds = [...new Set(alerts.map(alert => alert.user_id).filter(Boolean))];
+      
+      if (userIds.length === 0) return alerts;
+
+      // Fetch user data for all user IDs - select ALL columns from users table
+      const { data: users, error: usersError } = await supabase
+        .from('users')
+        .select('*')
+        .in('id', userIds);
+
+      if (usersError) {
+        console.warn('⚠️ Error fetching user data:', usersError);
+        return alerts;
+      }
+
+      // Create a map of ALL user data for quick lookup - preserve complete user records
+      const userMap = new Map();
+      (users || []).forEach(user => {
+        // Store the complete user object with all fields
+        userMap.set(user.id, user);
+      });
+
+      // Enrich alerts with complete user data
+      return alerts.map(alert => {
+        const userData = userMap.get(alert.user_id);
+        
+        // Extract display-friendly values with fallbacks
+        const displayName = userData?.full_name || userData?.name || 
+          (userData?.first_name && userData?.last_name 
+            ? `${userData.first_name} ${userData.last_name}`.trim()
+            : '') || 
+          userData?.email?.split('@')[0] || 
+          'Unknown User';
+        
+        // Handle both phone and phone_number fields
+        const displayPhone = userData?.phone || userData?.phone_number || null;
+        
+        return {
+          ...alert,
+          // Use user data from users table, fallback to sos_alerts fields, then to defaults
+          user_name: displayName || alert.user_name || alert.userName || alert.user_id || 'Unknown User',
+          user_phone: displayPhone || alert.user_phone || alert.phone || 'N/A',
+          user_email: userData?.email || alert.user_email || alert.email || null,
+          // Attach complete user object with ALL fields for full access
+          user: userData ? {
+            // Core identity fields
+            id: userData.id,
+            email: userData.email || null,
+            full_name: userData.full_name || null,
+            first_name: userData.first_name || null,
+            last_name: userData.last_name || null,
+            name: userData.name || null,
+            // Phone fields (handle both phone and phone_number)
+            phone: userData.phone || userData.phone_number || null,
+            phone_number: userData.phone_number || userData.phone || null,
+            // Emergency contact information
+            emergency_contact_name: userData.emergency_contact_name || null,
+            emergency_contact_phone: userData.emergency_contact_phone || null,
+            emergency_contact_relationship: userData.emergency_contact_relationship || null,
+            // Role and type
+            role: userData.role || null,
+            user_type: userData.user_type || null,
+            // Personal information
+            blood_group: userData.blood_group || null,
+            date_of_birth: userData.date_of_birth || null,
+            address: userData.address || null,
+            emergency_notes: userData.emergency_notes || null,
+            // Location
+            latitude: userData.latitude || null,
+            longitude: userData.longitude || null,
+            // Status flags
+            is_active: userData.is_active ?? null,
+            is_available: userData.is_available ?? null,
+            is_verified: userData.is_verified ?? null,
+            // Onboarding status
+            onboarding_completed: userData.onboarding_completed ?? null,
+            personal_info_completed: userData.personal_info_completed ?? null,
+            pin_created: userData.pin_created ?? null,
+            permissions_granted: userData.permissions_granted ?? null,
+            // Preferences and device info
+            emergency_preferences: userData.emergency_preferences || null,
+            device_info: userData.device_info || null,
+            fcm_token: userData.fcm_token || null,
+            // Activity tracking
+            last_activity: userData.last_activity || null,
+            last_active_at: userData.last_active_at || null,
+            // Timestamps
+            created_at: userData.created_at || null,
+            updated_at: userData.updated_at || null,
+            // Display-friendly computed fields
+            displayName: displayName,
+            displayPhone: displayPhone || 'N/A'
+          } : undefined
+        };
+      });
+    } catch (error) {
+      console.error('❌ Error enriching alerts with user data:', error);
+      return alerts;
+    }
+  }
+
   // Fetch ALL SOS alerts with media data
   static async fetchAllSOSAlerts() {
     try {
@@ -78,6 +187,9 @@ export class SOSDataService {
 
       console.log(`📊 Fetched ${alertsData.length} alerts from database`);
 
+      // Enrich alerts with user data from users table
+      alertsData = await this.enrichAlertsWithUserData(alertsData);
+
       // Fetch media data separately
       const { data: mediaData, error: mediaError } = await supabase
         .from("sos_media")
@@ -101,7 +213,7 @@ export class SOSDataService {
         };
       });
       
-      console.log(`✅ Successfully fetched ${processedAlerts?.length || 0} SOS alerts with media data`);
+      console.log(`✅ Successfully fetched ${processedAlerts?.length || 0} SOS alerts with media data and user info`);
       return processedAlerts || [];
     } catch (error) {
       console.error("❌ Exception in fetchAllSOSAlerts:", error);
@@ -144,15 +256,18 @@ export class SOSDataService {
     }
   }
 
-  // Fetch active alerts
+  // Fetch active alerts only (for overview dashboard - past triggers shown in History Dashboard)
   static async fetchActiveSOSAlerts() {
     try {
       const allData = await this.fetchAllSOSAlerts();
-      const activeData = allData.filter(alert => 
-        alert.status === "active" || alert.status === "pending"
-      );
+      // Only return truly active alerts (case-insensitive, exact match for 'active')
+      const activeData = allData.filter(alert => {
+        if (!alert || !alert.status) return false;
+        const status = String(alert.status).toLowerCase().trim();
+        return status === 'active'; // Only 'active', not 'pending' or other statuses
+      });
       
-      console.log(`🚨 Active data: ${activeData.length} records`);
+      console.log(`🚨 Active alerts: ${activeData.length} out of ${allData.length} total (overview shows only live active triggers)`);
       return activeData;
     } catch (error) {
       console.error("❌ Error fetching active SOS alerts:", error);
@@ -252,23 +367,23 @@ export class SOSDataService {
     
     try {
       // Test 1: Fetch all data
-      const allData = await this.fetchAllSOSAlerts();
+      const allData = await SOSDataService.fetchAllSOSAlerts();
       console.log(`✅ All data: ${allData.length} records`);
       
       // Test 2: Fetch past data
-      const pastData = await this.fetchPastSOSAlerts();
+      const pastData = await SOSDataService.fetchPastSOSAlerts();
       console.log(`✅ Past data: ${pastData.length} records`);
       
       // Test 3: Fetch resolved data
-      const resolvedData = await this.fetchResolvedSOSAlerts();
+      const resolvedData = await SOSDataService.fetchResolvedSOSAlerts();
       console.log(`✅ Resolved data: ${resolvedData.length} records`);
       
       // Test 4: Fetch active data
-      const activeData = await this.fetchActiveSOSAlerts();
+      const activeData = await SOSDataService.fetchActiveSOSAlerts();
       console.log(`✅ Active data: ${activeData.length} records`);
       
       // Test 5: Get statistics
-      const stats = await this.getSOSStatistics();
+      const stats = await SOSDataService.getSOSStatistics();
       console.log("✅ Statistics:", stats);
       
       // Test 6: Verify data structure

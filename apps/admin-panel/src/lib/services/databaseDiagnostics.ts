@@ -12,13 +12,37 @@ export class DatabaseDiagnostics {
     try {
       console.log('🔍 Checking table existence...');
       
+      // All tables from database summary
       const tablesToCheck = [
+        'users',
         'sos_alerts',
         'sos_media',
-        'users',
+        'sos_locations',
         'emergency_contacts',
-        'emergency_services',
-        'responder_location_history'
+        'user_profiles',
+        'email_verifications',
+        'location_history',
+        'sos_assignments',
+        'responders',
+        'helper_locations',
+        'helper_eta_updates',
+        'user_messages',
+        'admin_messages',
+        'emergency_notifications',
+        'helper_notifications',
+        'emergency_responses',
+        'media_attachments',
+        'location_shares',
+        'user_settings',
+        'onboarding_status',
+        'analytics_events',
+        'sos_analytics',
+        'encrypted_messages',
+        'secure_channels',
+        'communities',
+        'chat_messages',
+        'notifications',
+        'emergency_services'
       ];
 
       const results: Record<string, boolean> = {};

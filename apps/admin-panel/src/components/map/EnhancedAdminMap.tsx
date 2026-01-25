@@ -8,6 +8,7 @@ import { debounce } from 'lodash';
 import { useLocation } from '@/contexts/LocationContext';
 import { getUltraFastLocation } from '@/services/locationService';
 import MapControls from '@/components/ui/map-controls';
+import { MapFeatures } from './MapFeatures';
 
 interface EnhancedAdminMapProps {
   markers: MapMarker[];
@@ -20,7 +21,8 @@ interface EnhancedAdminMapProps {
   enableAnimations?: boolean;
 }
 
-export const EnhancedAdminMap: React.FC<EnhancedAdminMapProps> = ({
+// ✅ PERFORMANCE: Memoize map component to prevent unnecessary re-renders
+export const EnhancedAdminMap: React.FC<EnhancedAdminMapProps> = React.memo(({
   markers,
   filters,
   onMarkerClick,
@@ -275,14 +277,34 @@ export const EnhancedAdminMap: React.FC<EnhancedAdminMapProps> = ({
     }
   }, [mapLoaded, userLocationMarker, createUserLocationMarker]);
 
-  // Debounced marker update function
+  // ✅ PERFORMANCE: Debounced marker update with bounds check
+  // Debounce increased to 200ms to reduce updates during map movement
   const debouncedUpdateMarkers = useMemo(
     () => debounce((newMarkers: MapMarker[], newFilters: MapFilters) => {
       if (!map.current || !mapLoaded) return;
       updateMarkers(newMarkers, newFilters);
-    }, 100),
-    [mapLoaded]
+    }, 200),
+    [mapLoaded, updateMarkers]
   );
+
+  // ✅ PERFORMANCE: Update markers when map moves (with debounce)
+  useEffect(() => {
+    if (!map.current || !mapLoaded) return;
+
+    const handleMoveEnd = () => {
+      debouncedUpdateMarkers(markers, filters);
+    };
+
+    map.current.on('moveend', handleMoveEnd);
+    map.current.on('zoomend', handleMoveEnd);
+
+    return () => {
+      if (map.current) {
+        map.current.off('moveend', handleMoveEnd);
+        map.current.off('zoomend', handleMoveEnd);
+      }
+    };
+  }, [mapLoaded, markers, filters, debouncedUpdateMarkers]);
 
   // Initialize map
   useEffect(() => {
@@ -345,6 +367,106 @@ export const EnhancedAdminMap: React.FC<EnhancedAdminMapProps> = ({
       }
     };
   }, [mapStyle, showClustering, setMapRef]);
+
+  // Create marker element helper function
+  const createMarkerElement = useCallback((type: string, size: string = 'medium') => {
+    const el = document.createElement('div');
+    el.className = `marker marker-${type} marker-${size}`;
+
+    const sizeClass = size === 'small' ? 'w-4 h-4' : size === 'large' ? 'w-8 h-8' : 'w-6 h-6';
+    const colorClass = type === 'sos' ? 'bg-red-500' : 
+                      type === 'helper' ? 'bg-green-500' : 
+                      type === 'responder' ? 'bg-blue-500' : 
+                      type === 'hospital' ? 'bg-purple-500' : 'bg-gray-500';
+    
+    el.innerHTML = `
+      <div class="${sizeClass} ${colorClass} rounded-full border-2 border-white shadow-lg flex items-center justify-center cursor-pointer hover:scale-110 transition-transform">
+        <div class="w-2 h-2 bg-white rounded-full"></div>
+      </div>
+    `;
+    
+    return el;
+  }, []);
+
+  // Create special SOS trigger marker helper function
+  const createSOSTriggerMarker = useCallback((marker: MapMarker) => {
+    const el = document.createElement('div');
+    el.className = 'sos-trigger-marker';
+    el.style.cssText = `
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      background: #ff0000;
+      border: 4px solid #ffffff;
+      box-shadow: 0 0 20px rgba(255, 0, 0, 0.8);
+      animation: sosPulse 1s infinite;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      color: white;
+      font-weight: bold;
+    `;
+    
+    // Add SOS icon
+    el.innerHTML = '🚨';
+    
+    // Add SOS pulse animation (only if not already added)
+    if (!document.getElementById('sos-pulse-style')) {
+      const style = document.createElement('style');
+      style.id = 'sos-pulse-style';
+      style.textContent = `
+        @keyframes sosPulse {
+          0% { transform: scale(1); opacity: 1; }
+          50% { transform: scale(1.3); opacity: 0.8; }
+          100% { transform: scale(1); opacity: 1; }
+        }
+      `;
+      document.head.appendChild(style);
+    }
+    
+    return el;
+  }, []);
+
+  // Create search marker helper function
+  const createSearchMarker = useCallback((marker: MapMarker) => {
+    const el = document.createElement('div');
+    el.className = 'search-marker';
+    el.style.cssText = `
+      width: 25px;
+      height: 25px;
+      border-radius: 50%;
+      background: #3b82f6;
+      border: 3px solid #ffffff;
+      box-shadow: 0 0 15px rgba(59, 130, 246, 0.6);
+      animation: searchPulse 2s infinite;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      color: white;
+      font-weight: bold;
+    `;
+    
+    // Add search icon
+    el.innerHTML = '🔍';
+    
+    // Add search pulse animation (only if not already added)
+    if (!document.getElementById('search-pulse-style')) {
+      const style = document.createElement('style');
+      style.id = 'search-pulse-style';
+      style.textContent = `
+        @keyframes searchPulse {
+          0% { transform: scale(1); opacity: 1; }
+          50% { transform: scale(1.1); opacity: 0.8; }
+          100% { transform: scale(1); opacity: 1; }
+        }
+      `;
+      document.head.appendChild(style);
+    }
+    
+    return el;
+  }, []);
 
   // Add clustering source
   const addClusteringSource = () => {
@@ -445,7 +567,8 @@ export const EnhancedAdminMap: React.FC<EnhancedAdminMapProps> = ({
     });
   };
 
-  // Update markers with clustering
+  // Update markers with clustering - unified function for all marker types
+  // ✅ PERFORMANCE: Added bounds filtering to only render visible markers
   const updateMarkers = useCallback((newMarkers: MapMarker[], newFilters: MapFilters) => {
     if (!map.current || !mapLoaded) return;
 
@@ -453,27 +576,50 @@ export const EnhancedAdminMap: React.FC<EnhancedAdminMapProps> = ({
     Object.values(markersRef.current).forEach(marker => marker.remove());
     markersRef.current = {};
 
+    // Get current map bounds for viewport filtering
+    const bounds = map.current.getBounds();
+    const visibleBounds = {
+      north: bounds.getNorth(),
+      south: bounds.getSouth(),
+      east: bounds.getEast(),
+      west: bounds.getWest()
+    };
+
+    // Filter markers based on filter settings AND visible bounds
+    const filteredMarkers = newMarkers.filter(marker => {
+      // Type filter check
+      const filterKey = `show${marker.type.charAt(0).toUpperCase() + marker.type.slice(1)}` as keyof MapFilters;
+      if (!newFilters[filterKey]) return false;
+
+      // ✅ PERFORMANCE: Only render markers within visible bounds
+      const isInBounds = 
+        marker.latitude >= visibleBounds.south &&
+        marker.latitude <= visibleBounds.north &&
+        marker.longitude >= visibleBounds.west &&
+        marker.longitude <= visibleBounds.east;
+
+      return isInBounds;
+    });
+
+    // ✅ PERFORMANCE: Limit markers per viewport (max 500 to prevent overload)
+    const limitedMarkers = filteredMarkers.slice(0, 500);
+
     if (showClustering) {
       // Update cluster source
       const source = map.current.getSource('clusters') as mapboxgl.GeoJSONSource;
       if (source) {
-        const features = newMarkers
-          .filter(marker => {
-            const filterKey = `show${marker.type.charAt(0).toUpperCase() + marker.type.slice(1)}` as keyof MapFilters;
-            return newFilters[filterKey];
-          })
-          .map(marker => ({
-            type: 'Feature' as const,
-            properties: {
-              id: marker.id,
-              type: marker.type,
-              ...marker.properties
-            },
-            geometry: {
-              type: 'Point' as const,
-              coordinates: [marker.longitude, marker.latitude]
-            }
-          }));
+        const features = limitedMarkers.map(marker => ({
+          type: 'Feature' as const,
+          properties: {
+            id: marker.id,
+            type: marker.type,
+            ...marker.properties
+          },
+          geometry: {
+            type: 'Point' as const,
+            coordinates: [marker.longitude, marker.latitude]
+          }
+        }));
 
         source.setData({
           type: 'FeatureCollection',
@@ -481,19 +627,25 @@ export const EnhancedAdminMap: React.FC<EnhancedAdminMapProps> = ({
         });
       }
     } else {
-      // Add individual markers
-      newMarkers.forEach(marker => {
-        const filterKey = `show${marker.type.charAt(0).toUpperCase() + marker.type.slice(1)}` as keyof MapFilters;
-        if (!newFilters[filterKey]) return;
-
-        const el = createMarkerElement(marker.type, marker.size || 'medium');
+      // Add individual markers with special handling for different types
+      limitedMarkers.forEach(marker => {
+        let markerEl;
         
-        const mapboxMarker = new mapboxgl.Marker(el)
+        // Create appropriate marker element based on type
+        if (marker.type === 'sos' && marker.properties?.status === 'active') {
+          markerEl = createSOSTriggerMarker(marker);
+        } else if (marker.type === 'search') {
+          markerEl = createSearchMarker(marker);
+        } else {
+          markerEl = createMarkerElement(marker.type, marker.size || 'medium');
+        }
+        
+        const mapboxMarker = new mapboxgl.Marker(markerEl)
           .setLngLat([marker.longitude, marker.latitude])
           .addTo(map.current!);
 
         // Add click event
-        el.addEventListener('click', () => {
+        markerEl.addEventListener('click', () => {
           onMarkerClick?.(marker);
         });
 
@@ -505,27 +657,7 @@ export const EnhancedAdminMap: React.FC<EnhancedAdminMapProps> = ({
         markersRef.current[marker.id] = mapboxMarker;
       });
     }
-  }, [mapLoaded, showClustering, onMarkerClick, markers]);
-
-  // Create marker element
-  const createMarkerElement = (type: string, size: string = 'medium') => {
-    const el = document.createElement('div');
-    el.className = `marker marker-${type} marker-${size}`;
-
-    const sizeClass = size === 'small' ? 'w-4 h-4' : size === 'large' ? 'w-8 h-8' : 'w-6 h-6';
-    const colorClass = type === 'sos' ? 'bg-red-500' : 
-                      type === 'helper' ? 'bg-green-500' : 
-                      type === 'responder' ? 'bg-blue-500' : 
-                      type === 'hospital' ? 'bg-purple-500' : 'bg-gray-500';
-    
-    el.innerHTML = `
-      <div class="${sizeClass} ${colorClass} rounded-full border-2 border-white shadow-lg flex items-center justify-center cursor-pointer hover:scale-110 transition-transform">
-        <div class="w-2 h-2 bg-white rounded-full"></div>
-      </div>
-    `;
-    
-    return el;
-  };
+  }, [mapLoaded, showClustering, onMarkerClick, createMarkerElement, createSOSTriggerMarker, createSearchMarker]);
 
   // Add popup to marker
   const addPopupToMarker = (marker: mapboxgl.Marker, title: string, content: string, actions?: any[]) => {
@@ -585,7 +717,7 @@ export const EnhancedAdminMap: React.FC<EnhancedAdminMapProps> = ({
     }, 2000);
   }, [isAnimating]);
 
-  // Update markers when props change
+  // Update markers when props change - unified update
   useEffect(() => {
     debouncedUpdateMarkers(markers, filters);
   }, [markers, filters, debouncedUpdateMarkers]);
@@ -594,144 +726,6 @@ export const EnhancedAdminMap: React.FC<EnhancedAdminMapProps> = ({
   useEffect(() => {
     updateUserLocationMarker(userLocation);
   }, [userLocation, updateUserLocationMarker]);
-
-  // Geolocation marker is now always visible when location is available
-
-  // Create special SOS trigger marker
-  const createSOSTriggerMarker = useCallback((marker: MapMarker) => {
-    const el = document.createElement('div');
-    el.className = 'sos-trigger-marker';
-    el.style.cssText = `
-      width: 30px;
-      height: 30px;
-      border-radius: 50%;
-      background: #ff0000;
-      border: 4px solid #ffffff;
-      box-shadow: 0 0 20px rgba(255, 0, 0, 0.8);
-      animation: sosPulse 1s infinite;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 16px;
-      color: white;
-      font-weight: bold;
-    `;
-    
-    // Add SOS icon
-    el.innerHTML = '🚨';
-    
-    // Add SOS pulse animation
-    const style = document.createElement('style');
-    style.textContent = `
-      @keyframes sosPulse {
-        0% { transform: scale(1); opacity: 1; }
-        50% { transform: scale(1.3); opacity: 0.8; }
-        100% { transform: scale(1); opacity: 1; }
-      }
-    `;
-    document.head.appendChild(style);
-    
-    return el;
-  }, []);
-
-  // Update SOS trigger markers
-  const updateSOSTriggerMarkers = useCallback((markers: MapMarker[]) => {
-    if (!map.current || !mapLoaded) return;
-
-    // Clear existing SOS trigger markers
-    Object.values(markersRef.current).forEach(marker => {
-      if (marker.getElement().classList.contains('sos-trigger-marker')) {
-        marker.remove();
-      }
-    });
-
-    // Add SOS trigger markers for active SOS events
-    markers.forEach(marker => {
-      if (marker.type === 'sos' && marker.properties?.status === 'active') {
-        const markerEl = createSOSTriggerMarker(marker);
-        const mapboxMarker = new mapboxgl.Marker(markerEl)
-          .setLngLat([marker.longitude, marker.latitude])
-          .addTo(map.current!);
-        
-        markersRef.current[`sos-${marker.id}`] = mapboxMarker;
-      }
-    });
-  }, [mapLoaded, createSOSTriggerMarker]);
-
-  // Update SOS trigger markers when markers change
-  useEffect(() => {
-    updateSOSTriggerMarkers(markers);
-  }, [markers, updateSOSTriggerMarkers]);
-
-  // Create search marker
-  const createSearchMarker = useCallback((marker: MapMarker) => {
-    const el = document.createElement('div');
-    el.className = 'search-marker';
-    el.style.cssText = `
-      width: 25px;
-      height: 25px;
-      border-radius: 50%;
-      background: #3b82f6;
-      border: 3px solid #ffffff;
-      box-shadow: 0 0 15px rgba(59, 130, 246, 0.6);
-      animation: searchPulse 2s infinite;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 12px;
-      color: white;
-      font-weight: bold;
-    `;
-    
-    // Add search icon
-    el.innerHTML = '🔍';
-    
-    // Add search pulse animation
-    const style = document.createElement('style');
-    style.textContent = `
-      @keyframes searchPulse {
-        0% { transform: scale(1); opacity: 1; }
-        50% { transform: scale(1.1); opacity: 0.8; }
-        100% { transform: scale(1); opacity: 1; }
-      }
-    `;
-    document.head.appendChild(style);
-    
-    return el;
-  }, []);
-
-  // Update all markers including search markers
-  const updateAllMarkers = useCallback((markers: MapMarker[]) => {
-    if (!map.current || !mapLoaded) return;
-
-    // Clear existing markers
-    Object.values(markersRef.current).forEach(marker => marker.remove());
-    markersRef.current = {};
-
-    // Add all markers
-    markers.forEach(marker => {
-      let markerEl;
-      
-      if (marker.type === 'sos' && marker.properties?.status === 'active') {
-        markerEl = createSOSTriggerMarker(marker);
-      } else if (marker.type === 'search') {
-        markerEl = createSearchMarker(marker);
-      } else {
-        markerEl = createMarkerElement(marker.type, marker.size || 'medium');
-      }
-      
-      const mapboxMarker = new mapboxgl.Marker(markerEl)
-        .setLngLat([marker.longitude, marker.latitude])
-        .addTo(map.current!);
-      
-      markersRef.current[marker.id] = mapboxMarker;
-    });
-  }, [mapLoaded, createSOSTriggerMarker, createSearchMarker]);
-
-  // Update all markers when markers change
-  useEffect(() => {
-    updateAllMarkers(markers);
-  }, [markers, updateAllMarkers]);
 
   // Expose animation function
   useEffect(() => {
@@ -743,6 +737,9 @@ export const EnhancedAdminMap: React.FC<EnhancedAdminMapProps> = ({
   return (
     <div className="relative w-full h-full">
       <div ref={mapContainer} className="w-full h-full rounded-lg" />
+
+      {/* Note: MapFeatures component needs to be updated to work with Leaflet maps */}
+      {/* For now, MapFeatures is disabled - use MapMyIndiaMap instead */}
 
       {/* Custom Map Controls */}
       {mapLoaded && (
@@ -773,4 +770,13 @@ export const EnhancedAdminMap: React.FC<EnhancedAdminMapProps> = ({
       )}
     </div>
   );
-}; 
+}, (prevProps, nextProps) => {
+  // Custom comparison function for React.memo
+  return (
+    prevProps.markers.length === nextProps.markers.length &&
+    prevProps.markers.every((m, i) => m.id === nextProps.markers[i]?.id) &&
+    JSON.stringify(prevProps.filters) === JSON.stringify(nextProps.filters) &&
+    prevProps.mapStyle === nextProps.mapStyle &&
+    prevProps.showClustering === nextProps.showClustering
+  );
+}); 

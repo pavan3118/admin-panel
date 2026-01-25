@@ -7,6 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { SOSDataService } from '@/lib/services/sosDataService';
 import { DatabaseDiagnostics } from '@/lib/services/databaseDiagnostics';
+import { parseDatabaseDate, calculateDurationMinutes, formatDateUTC, formatTimeUTC, formatDateTimeUTC } from '@/lib/utils';
 import { 
   Clock, 
   AlertTriangle, 
@@ -88,7 +89,13 @@ interface HistoryStats {
 }
 
 interface SOSHistoryDashboardProps {
-  onMapFocus?: (latitude: number, longitude: number) => void;
+  onMapFocus?: (latitude: number, longitude: number, options?: {
+    persist?: boolean;
+    label?: string;
+    sosId?: string;
+    sosEvent?: any;
+    autoOpenPopup?: boolean;
+  }) => void;
 }
 
 export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardProps = {}) {
@@ -234,16 +241,31 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
         // Convert sos_alerts to SOSHistoryEvent format
         const historyEvents: SOSHistoryEvent[] = sosAlerts.map(alert => {
           // Use created_at if triggered_at doesn't exist (for backward compatibility)
-          const triggerTime = alert.triggered_at || alert.created_at || new Date().toISOString();
-          const responseTime = alert.response_time || triggerTime;
-          const resolutionTime = alert.resolved_at || triggerTime;
+          const triggerTimeStr = alert.triggered_at || alert.created_at;
+          const responseTimeStr = alert.response_time || triggerTimeStr;
+          const resolutionTimeStr = alert.resolved_at;
           
-          // Calculate duration if resolved
+          // Parse dates safely using utility function (handles UTC properly)
+          const triggerTime = parseDatabaseDate(triggerTimeStr);
+          const responseTime = parseDatabaseDate(responseTimeStr);
+          const resolutionTime = parseDatabaseDate(resolutionTimeStr);
+          
+          // Calculate duration if resolved - using utility function for validation
           let totalDuration = 0;
-          if (alert.resolved_at && triggerTime) {
-            const resolved = new Date(resolutionTime);
-            const triggered = new Date(triggerTime);
-            totalDuration = Math.round((resolved.getTime() - triggered.getTime()) / 60000); // minutes
+          if (resolutionTimeStr && triggerTimeStr) {
+            totalDuration = calculateDurationMinutes(triggerTimeStr, resolutionTimeStr);
+            
+            // Debug logging for date issues
+            if (totalDuration === 0 && alert.status === 'resolved') {
+              console.warn('⚠️ Zero or invalid duration detected for resolved alert:', {
+                alertId: alert.id,
+                triggerTimeStr,
+                resolutionTimeStr,
+                triggerTime: triggerTime.toISOString(),
+                resolutionTime: resolutionTime.toISOString(),
+                status: alert.status
+              });
+            }
           }
           
           return {
@@ -257,9 +279,9 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
             emergencyType: alert.emergency_type || 'Other',
             priority: (alert.priority || 'medium') as 'low' | 'medium' | 'high' | 'critical',
             status: (alert.status || 'active') as 'resolved' | 'cancelled' | 'timeout' | 'active' | 'pending',
-            triggerTime: new Date(triggerTime),
-            responseTime: new Date(responseTime),
-            resolutionTime: new Date(resolutionTime),
+            triggerTime: triggerTime,
+            responseTime: responseTime,
+            resolutionTime: resolutionTime,
             totalDuration: totalDuration,
             description: alert.description || 'No description provided',
             assignedHelpers: alert.assigned_helpers || [],
@@ -268,7 +290,7 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
               id: m.id,
               type: m.file_type || m.type || 'image',
               url: m.file_url || m.url,
-              timestamp: new Date(m.created_at || m.timestamp),
+              timestamp: parseDatabaseDate(m.created_at || m.timestamp),
               duration: m.duration
             })),
             resolutionNotes: alert.resolution_notes || 'No resolution notes',
@@ -277,21 +299,61 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
         });
         
         // Calculate statistics from real data
+        // Calculate peak hour from actual trigger times
+        const hourCounts: Record<number, number> = {};
+        historyEvents.forEach(event => {
+          const hour = event.triggerTime.getHours();
+          hourCounts[hour] = (hourCounts[hour] || 0) + 1;
+        });
+        
+        // Find peak hour
+        let peakHour = 'N/A';
+        if (Object.keys(hourCounts).length > 0) {
+          const peakHourEntry = Object.entries(hourCounts).reduce((a, b) => 
+            a[1] > b[1] ? a : b
+          );
+          const peakHourNum = parseInt(peakHourEntry[0]);
+          const nextHour = (peakHourNum + 1) % 24;
+          
+          // Format hours in 12-hour format
+          const formatHour = (h: number) => {
+            const period = h >= 12 ? 'PM' : 'AM';
+            const hour12 = h % 12 || 12;
+            return `${hour12}:00 ${period}`;
+          };
+          
+          peakHour = `${formatHour(peakHourNum)} - ${formatHour(nextHour)}`;
+        }
+        
+        // Calculate average response time (only for events with valid response times)
+        const eventsWithResponseTime = historyEvents.filter(e => {
+          const responseTime = calculateDurationMinutes(e.triggerTime, e.responseTime);
+          return responseTime > 0 && !isNaN(responseTime);
+        });
+        
+        const averageResponseTime = eventsWithResponseTime.length > 0 ? 
+          Math.round(
+            eventsWithResponseTime.reduce((sum, e) => {
+              const responseTime = calculateDurationMinutes(e.triggerTime, e.responseTime);
+              return sum + responseTime;
+            }, 0) / eventsWithResponseTime.length
+          ) : 0;
+        
         const stats: HistoryStats = {
           totalEvents: historyEvents.length,
           resolvedEvents: historyEvents.filter(e => e.status === 'resolved' || e.status === 'completed').length,
           cancelledEvents: historyEvents.filter(e => e.status === 'cancelled').length,
           timeoutEvents: historyEvents.filter(e => e.status === 'timeout').length,
-          averageResponseTime: historyEvents.length > 0 ? 
-            historyEvents.reduce((sum, e) => sum + (e.responseTime.getTime() - e.triggerTime.getTime()) / 60000, 0) / historyEvents.length : 0,
+          averageResponseTime: averageResponseTime,
           averageResolutionTime: historyEvents.length > 0 ? 
-            historyEvents.reduce((sum, e) => sum + (e.resolutionTime.getTime() - e.triggerTime.getTime()) / 60000, 0) / historyEvents.length : 0,
+            historyEvents.filter(e => e.totalDuration > 0).reduce((sum, e) => sum + e.totalDuration, 0) / 
+            Math.max(historyEvents.filter(e => e.totalDuration > 0).length, 1) : 0,
           mostCommonType: historyEvents.length > 0 ? 
             historyEvents.reduce((acc, e) => {
               acc[e.emergencyType] = (acc[e.emergencyType] || 0) + 1;
               return acc;
             }, {} as Record<string, number>) : {},
-          peakHour: '2:00 PM - 3:00 PM' // This would need more complex calculation
+          peakHour: peakHour
         };
         
         // Find most common type
@@ -354,16 +416,19 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
       // Convert sos_alerts to SOSHistoryEvent format
       const historyEvents: SOSHistoryEvent[] = sosAlerts.map(alert => {
         // Use created_at if triggered_at doesn't exist (for backward compatibility)
-        const triggerTime = alert.triggered_at || alert.created_at || new Date().toISOString();
-        const responseTime = alert.response_time || triggerTime;
-        const resolutionTime = alert.resolved_at || triggerTime;
+        const triggerTimeStr = alert.triggered_at || alert.created_at;
+        const responseTimeStr = alert.response_time || triggerTimeStr;
+        const resolutionTimeStr = alert.resolved_at;
         
-        // Calculate duration if resolved
+        // Parse dates safely using utility function (handles UTC properly)
+        const triggerTime = parseDatabaseDate(triggerTimeStr);
+        const responseTime = parseDatabaseDate(responseTimeStr);
+        const resolutionTime = parseDatabaseDate(resolutionTimeStr);
+        
+        // Calculate duration if resolved - using utility function for validation
         let totalDuration = 0;
-        if (alert.resolved_at && triggerTime) {
-          const resolved = new Date(resolutionTime);
-          const triggered = new Date(triggerTime);
-          totalDuration = Math.round((resolved.getTime() - triggered.getTime()) / 60000); // minutes
+        if (resolutionTimeStr && triggerTimeStr) {
+          totalDuration = calculateDurationMinutes(triggerTimeStr, resolutionTimeStr);
         }
         
         return {
@@ -377,9 +442,9 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
           emergencyType: alert.emergency_type || 'Other',
           priority: (alert.priority || 'medium') as 'low' | 'medium' | 'high' | 'critical',
           status: (alert.status || 'active') as 'resolved' | 'cancelled' | 'timeout' | 'active' | 'pending',
-          triggerTime: new Date(triggerTime),
-          responseTime: new Date(responseTime),
-          resolutionTime: new Date(resolutionTime),
+          triggerTime: triggerTime,
+          responseTime: responseTime,
+          resolutionTime: resolutionTime,
           totalDuration: totalDuration,
           description: alert.description || 'No description provided',
           assignedHelpers: alert.assigned_helpers || [],
@@ -397,13 +462,52 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
       });
       
       // Calculate statistics from real data
+      // Calculate peak hour from actual trigger times
+      const hourCounts: Record<number, number> = {};
+      historyEvents.forEach(event => {
+        const hour = event.triggerTime.getHours();
+        hourCounts[hour] = (hourCounts[hour] || 0) + 1;
+      });
+      
+      // Find peak hour
+      let peakHour = 'N/A';
+      if (Object.keys(hourCounts).length > 0) {
+        const peakHourEntry = Object.entries(hourCounts).reduce((a, b) => 
+          a[1] > b[1] ? a : b
+        );
+        const peakHourNum = parseInt(peakHourEntry[0]);
+        const nextHour = (peakHourNum + 1) % 24;
+        
+        // Format hours in 12-hour format
+        const formatHour = (h: number) => {
+          const period = h >= 12 ? 'PM' : 'AM';
+          const hour12 = h % 12 || 12;
+          return `${hour12}:00 ${period}`;
+        };
+        
+        peakHour = `${formatHour(peakHourNum)} - ${formatHour(nextHour)}`;
+      }
+      
+      // Calculate average response time (only for events with valid response times)
+      const eventsWithResponseTime = historyEvents.filter(e => {
+        const responseTime = (e.responseTime.getTime() - e.triggerTime.getTime()) / 60000;
+        return responseTime > 0 && !isNaN(responseTime);
+      });
+      
+      const averageResponseTime = eventsWithResponseTime.length > 0 ? 
+        Math.round(
+          eventsWithResponseTime.reduce((sum, e) => {
+            const responseTime = (e.responseTime.getTime() - e.triggerTime.getTime()) / 60000;
+            return sum + responseTime;
+          }, 0) / eventsWithResponseTime.length
+        ) : 0;
+      
       const stats: HistoryStats = {
         totalEvents: historyEvents.length,
         resolvedEvents: historyEvents.filter(e => e.status === 'resolved' || e.status === 'completed').length,
         cancelledEvents: historyEvents.filter(e => e.status === 'cancelled').length,
         timeoutEvents: historyEvents.filter(e => e.status === 'timeout').length,
-        averageResponseTime: historyEvents.length > 0 ? 
-          historyEvents.reduce((sum, e) => sum + (e.responseTime.getTime() - e.triggerTime.getTime()) / 60000, 0) / historyEvents.length : 0,
+        averageResponseTime: averageResponseTime,
         averageResolutionTime: historyEvents.length > 0 ? 
           historyEvents.reduce((sum, e) => sum + (e.resolutionTime.getTime() - e.triggerTime.getTime()) / 60000, 0) / historyEvents.length : 0,
         mostCommonType: historyEvents.length > 0 ? 
@@ -411,7 +515,7 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
             acc[e.emergencyType] = (acc[e.emergencyType] || 0) + 1;
             return acc;
           }, {} as Record<string, number>)).reduce((a, b) => a[1] > b[1] ? a : b)[0] : 'Unknown',
-        peakHour: '2:00 PM - 3:00 PM' // This would need more complex calculation
+        peakHour: peakHour
       };
       
       setEvents(historyEvents);
@@ -444,11 +548,16 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
   };
 
   const formatDuration = (minutes: number) => {
+    // Handle invalid/negative durations
+    if (isNaN(minutes) || minutes < 0) {
+      return '0m';
+    }
+    
     if (minutes < 60) {
-      return `${minutes}m`;
+      return `${Math.round(minutes)}m`;
     }
     const hours = Math.floor(minutes / 60);
-    const mins = minutes % 60;
+    const mins = Math.round(minutes % 60);
     return `${hours}h ${mins}m`;
   };
 
@@ -514,56 +623,44 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
         <p className="text-gray-400">Complete history of past SOS triggers with detailed information</p>
       </div>
 
-      {/* Stats Overview */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <Card className="bg-black/50 border-purple-400/50">
-          <CardContent className="p-4">
+      {/* Stats Overview - Compact Panel */}
+      <Card className="bg-black/50 border-cyan-400/50 mb-6">
+        <CardContent className="p-3">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div className="flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-purple-400" />
+              <AlertTriangle className="h-4 w-4 text-purple-400" />
               <div>
-                <p className="text-sm text-gray-400">Total Events</p>
-                <p className="text-2xl font-bold text-purple-400">{stats.totalEvents}</p>
+                <p className="text-xs text-gray-400">Total Events</p>
+                <p className="text-lg font-bold text-purple-400">{stats.totalEvents}</p>
               </div>
             </div>
-          </CardContent>
-        </Card>
 
-        <Card className="bg-black/50 border-green-400/50">
-          <CardContent className="p-4">
             <div className="flex items-center gap-2">
-              <CheckCircle className="h-5 w-5 text-green-400" />
+              <CheckCircle className="h-4 w-4 text-green-400" />
               <div>
-                <p className="text-sm text-gray-400">Resolved</p>
-                <p className="text-2xl font-bold text-green-400">{stats.resolvedEvents}</p>
+                <p className="text-xs text-gray-400">Resolved</p>
+                <p className="text-lg font-bold text-green-400">{stats.resolvedEvents}</p>
               </div>
             </div>
-          </CardContent>
-        </Card>
 
-        <Card className="bg-black/50 border-blue-400/50">
-          <CardContent className="p-4">
             <div className="flex items-center gap-2">
-              <Clock className="h-5 w-5 text-blue-400" />
+              <Clock className="h-4 w-4 text-blue-400" />
               <div>
-                <p className="text-sm text-gray-400">Avg Response</p>
-                <p className="text-2xl font-bold text-blue-400">{stats.averageResponseTime}m</p>
+                <p className="text-xs text-gray-400">Avg Response</p>
+                <p className="text-lg font-bold text-blue-400">{stats.averageResponseTime}m</p>
               </div>
             </div>
-          </CardContent>
-        </Card>
 
-        <Card className="bg-black/50 border-orange-400/50">
-          <CardContent className="p-4">
             <div className="flex items-center gap-2">
-              <Activity className="h-5 w-5 text-orange-400" />
+              <Activity className="h-4 w-4 text-orange-400" />
               <div>
-                <p className="text-sm text-gray-400">Peak Hour</p>
-                <p className="text-lg font-bold text-orange-400">{stats.peakHour}</p>
+                <p className="text-xs text-gray-400">Peak Hour</p>
+                <p className="text-sm font-bold text-orange-400">{stats.peakHour}</p>
+              </div>
               </div>
             </div>
           </CardContent>
         </Card>
-      </div>
 
       {/* Search and Filters */}
       <Card className="bg-black/50 border-cyan-400/50 mb-6">
@@ -653,7 +750,7 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
                           </Badge>
                         </div>
                         <div className="text-xs text-gray-400">
-                          {event.triggerTime.toLocaleDateString()} at {event.triggerTime.toLocaleTimeString()}
+                          {formatDateUTC(event.triggerTime)} at {formatTimeUTC(event.triggerTime)}
                         </div>
                       </div>
 
@@ -685,7 +782,7 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
                             {formatDuration(event.totalDuration)}
                           </Badge>
                           <div className="text-xs text-gray-400 mt-2">
-                            Response: {Math.round((event.responseTime.getTime() - event.triggerTime.getTime()) / 60000)}m
+                            Response: {calculateDurationMinutes(event.triggerTime, event.responseTime)}m
                           </div>
                         </div>
                       </div>
@@ -720,7 +817,17 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
                           variant="outline" 
                           onClick={() => {
                             if (onMapFocus && event.latitude && event.longitude) {
-                              onMapFocus(event.latitude, event.longitude);
+                              const eventLabel = event.address && event.address !== 'Location not specified' 
+                                ? `${event.userName || 'SOS Event'} - ${event.address}`
+                                : `${event.userName || 'SOS Event'} - ${event.emergencyType || 'Emergency'}`;
+                              
+                              onMapFocus(event.latitude, event.longitude, {
+                                persist: false,
+                                label: eventLabel,
+                                sosId: event.id,
+                                sosEvent: event, // Pass full SOS event
+                                autoOpenPopup: true // Auto-open popup
+                              });
                             } else if (!event.latitude || !event.longitude) {
                               alert('No location data available for this event');
                             }
@@ -871,15 +978,15 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
                     <div className="space-y-2 text-sm">
                       <div className="flex justify-between">
                         <span className="text-gray-400">Triggered:</span>
-                        <span className="text-white">{selectedEvent.triggerTime.toLocaleString()}</span>
+                        <span className="text-white">{formatDateTimeUTC(selectedEvent.triggerTime)}</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-gray-400">Response Time:</span>
-                        <span className="text-white">{selectedEvent.responseTime.toLocaleString()}</span>
+                        <span className="text-white">{formatDateTimeUTC(selectedEvent.responseTime)}</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-gray-400">Resolved:</span>
-                        <span className="text-white">{selectedEvent.resolutionTime.toLocaleString()}</span>
+                        <span className="text-white">{formatDateTimeUTC(selectedEvent.resolutionTime)}</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-gray-400">Total Duration:</span>
@@ -903,7 +1010,17 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
                         variant="outline" 
                         onClick={() => {
                           if (onMapFocus && selectedEvent.latitude && selectedEvent.longitude) {
-                            onMapFocus(selectedEvent.latitude, selectedEvent.longitude);
+                            const eventLabel = selectedEvent.address && selectedEvent.address !== 'Location not specified' 
+                              ? `${selectedEvent.userName || 'SOS Event'} - ${selectedEvent.address}`
+                              : `${selectedEvent.userName || 'SOS Event'} - ${selectedEvent.emergencyType || 'Emergency'}`;
+                            
+                            onMapFocus(selectedEvent.latitude, selectedEvent.longitude, {
+                              persist: false,
+                              label: eventLabel,
+                              sosId: selectedEvent.id,
+                              sosEvent: selectedEvent, // Pass full SOS event
+                              autoOpenPopup: true // Auto-open popup
+                            });
                           } else if (!selectedEvent.latitude || !selectedEvent.longitude) {
                             alert('No location data available for this event');
                           }
@@ -931,11 +1048,11 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
                           <div className="text-white font-medium">{helper.name}</div>
                           <div className="text-sm text-gray-400">{helper.phone}</div>
                           <div className="text-xs text-gray-500">
-                            Assigned: {helper.assignedTime.toLocaleString()}
+                            Assigned: {formatDateTimeUTC(helper.assignedTime)}
                           </div>
                           {helper.arrivalTime && (
                             <div className="text-xs text-gray-500">
-                              Arrived: {helper.arrivalTime.toLocaleString()}
+                              Arrived: {formatDateTimeUTC(helper.arrivalTime)}
                             </div>
                           )}
                         </div>
@@ -949,11 +1066,11 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
                           <div className="text-sm text-gray-400">{responder.organization}</div>
                           <div className="text-sm text-gray-400">{responder.phone}</div>
                           <div className="text-xs text-gray-500">
-                            Assigned: {responder.assignedTime.toLocaleString()}
+                            Assigned: {formatDateTimeUTC(responder.assignedTime)}
                           </div>
                           {responder.arrivalTime && (
                             <div className="text-xs text-gray-500">
-                              Arrived: {responder.arrivalTime.toLocaleString()}
+                              Arrived: {formatDateTimeUTC(responder.arrivalTime)}
                             </div>
                           )}
                         </div>
@@ -976,7 +1093,7 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
                             <span className="text-white font-medium capitalize">{media.type}</span>
                           </div>
                           <div className="text-sm text-gray-400 mb-2">
-                            {media.timestamp.toLocaleString()}
+                            {formatDateTimeUTC(media.timestamp)}
                           </div>
                           {media.duration && (
                             <div className="text-sm text-gray-400 mb-2">

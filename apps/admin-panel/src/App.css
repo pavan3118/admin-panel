@@ -20,122 +20,164 @@
   }
 }
 
-/* Admin Dashboard Font Optimization for 75% Zoom */
+/* Admin Dashboard Font Optimization for Better Readability */
 .admin-dashboard {
-  font-size: 14px; /* Base font size for better visibility at 75% zoom */
-  line-height: 1.4;
-  font-family: 'Share Tech Mono', 'Courier New', 'Monaco', 'Menlo', 'Consolas', 'Roboto Mono', 'Fira Code', 'Source Code Pro', monospace;
+  font-size: 15px; /* Increased base font size */
+  line-height: 1.6; /* Improved line height for readability */
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
   font-weight: 400;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
+  letter-spacing: 0.01em; /* Reduced letter spacing */
+  text-transform: none; /* Removed uppercase for better readability */
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 .admin-dashboard h1,
 .admin-dashboard h2,
 .admin-dashboard h3 {
   font-weight: 700;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  font-family: 'Share Tech Mono', 'Courier New', 'Monaco', 'Menlo', 'Consolas', 'Roboto Mono', 'Fira Code', 'Source Code Pro', monospace;
+  letter-spacing: -0.02em; /* Tighter for headings */
+  text-transform: none; /* Normal case for headings */
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
 }
 
 .admin-dashboard .text-xs {
-  font-size: 12px !important;
-  line-height: 1.3;
+  font-size: 13px !important;
+  line-height: 1.5;
+  text-transform: none;
+}
+
+/* Blinking animation for active SOS alerts */
+@keyframes blink-alert {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.6;
+    transform: scale(1.05);
+  }
+}
+
+@keyframes pulse-glow {
+  0%, 100% {
+    text-shadow: 0 0 10px rgba(239, 68, 68, 0.8);
+    opacity: 1;
+  }
+  50% {
+    text-shadow: 0 0 20px rgba(239, 68, 68, 1), 0 0 30px rgba(239, 68, 68, 0.6);
+    opacity: 0.9;
+  }
+}
+
+.blink-active-sos {
+  animation: blink-alert 1.5s ease-in-out infinite;
+}
+
+.pulse-glow-red {
+  animation: pulse-glow 2s ease-in-out infinite;
 }
 
 .admin-dashboard .text-sm {
   font-size: 14px !important;
-  line-height: 1.4;
+  line-height: 1.6;
+  text-transform: none;
 }
 
 .admin-dashboard .text-base {
   font-size: 16px !important;
-  line-height: 1.5;
+  line-height: 1.6;
+  text-transform: none;
 }
 
 .admin-dashboard .text-lg {
   font-size: 18px !important;
-  line-height: 1.5;
+  line-height: 1.6;
+  text-transform: none;
 }
 
 .admin-dashboard .text-xl {
   font-size: 20px !important;
-  line-height: 1.4;
+  line-height: 1.5;
+  text-transform: none;
 }
 
 .admin-dashboard .text-2xl {
   font-size: 24px !important;
-  line-height: 1.3;
+  line-height: 1.4;
+  text-transform: none;
 }
 
-/* Button text optimization */
+/* Button text - keep readable */
 .admin-dashboard button {
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  font-family: 'Share Tech Mono', 'Courier New', 'Monaco', 'Menlo', 'Consolas', 'Roboto Mono', 'Fira Code', 'Source Code Pro', monospace;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-transform: none; /* Normal case for buttons */
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
 }
 
 /* Card titles */
 .admin-dashboard .card-title {
-  font-weight: 700;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  font-family: 'Share Tech Mono', 'Courier New', 'Monaco', 'Menlo', 'Consolas', 'Roboto Mono', 'Fira Code', 'Source Code Pro', monospace;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-transform: none; /* Normal case */
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
 }
 
-/* Status indicators */
+/* Status indicators - can keep uppercase for emphasis */
 .admin-dashboard .status-text {
   font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  font-family: 'Share Tech Mono', 'Courier New', 'Monaco', 'Menlo', 'Consolas', 'Roboto Mono', 'Fira Code', 'Source Code Pro', monospace;
+  letter-spacing: 0.05em;
+  text-transform: uppercase; /* Keep uppercase for status only */
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+  font-size: 0.85em; /* Slightly smaller for status */
 }
 
 /* Ensure proper contrast */
 .admin-dashboard .text-gray-400 {
-  color: #9ca3af !important;
+  color: #a1a1aa !important; /* Slightly brighter for better contrast */
 }
 
 .admin-dashboard .text-gray-500 {
-  color: #6b7280 !important;
+  color: #71717a !important; /* Slightly brighter for better contrast */
 }
 
 /* Enhanced visibility for small text */
 .admin-dashboard .text-xs {
-  text-shadow: 0 0 1px rgba(0, 0, 0, 0.5);
-  font-family: 'Share Tech Mono', 'Courier New', 'Monaco', 'Menlo', 'Consolas', 'Roboto Mono', 'Fira Code', 'Source Code Pro', monospace;
-  letter-spacing: 0.3px;
-  text-transform: uppercase;
+  text-shadow: none; /* Remove text shadow for clarity */
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+  letter-spacing: 0.01em;
+  text-transform: none;
 }
 
-/* Header specific styles to match image */
+/* Header specific styles - more readable */
 .admin-dashboard header {
-  font-family: 'Share Tech Mono', 'Courier New', 'Monaco', 'Menlo', 'Consolas', 'Roboto Mono', 'Fira Code', 'Source Code Pro', monospace;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
   font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
+  letter-spacing: -0.01em;
+  text-transform: none; /* Normal case */
 }
 
-/* Status indicators in header */
-.admin-dashboard header .text-green-400 {
-  font-weight: 700;
-  letter-spacing: 1px;
-  text-transform: uppercase;
+/* Status indicators in header - keep uppercase for emphasis */
+.admin-dashboard header .text-green-400,
+.admin-dashboard header .status-text {
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase; /* Keep uppercase for status indicators */
+  font-size: 0.9em;
 }
 
 /* Time and date display */
 .admin-dashboard header .text-cyan-300 {
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-transform: none; /* Normal case */
 }
 
 /* Better button padding for touch targets */
 .admin-dashboard button {
-  min-height: 32px;
-  padding: 6px 12px;
+  min-height: 36px; /* Slightly larger for better readability */
+  padding: 8px 16px;
 }
 
 /* Improved spacing for compact layout */
@@ -164,39 +206,48 @@
   outline-offset: 2px;
 }
 
-/* Panel titles and content to match image */
+/* Panel titles and content - more readable */
 .admin-dashboard .card-header {
-  font-family: 'Share Tech Mono', 'Courier New', 'Monaco', 'Menlo', 'Consolas', 'Roboto Mono', 'Fira Code', 'Source Code Pro', monospace;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+  font-weight: 600;
 }
 
 .admin-dashboard .card-content {
-  font-family: 'Share Tech Mono', 'Courier New', 'Monaco', 'Menlo', 'Consolas', 'Roboto Mono', 'Fira Code', 'Source Code Pro', monospace;
-  letter-spacing: 0.3px;
-  text-transform: uppercase;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+  letter-spacing: 0.01em;
+  text-transform: none; /* Normal case */
 }
 
-/* Statistics and numbers */
+/* Statistics and numbers - more readable */
 .admin-dashboard .text-xl,
 .admin-dashboard .text-2xl,
 .admin-dashboard .text-lg {
-  font-family: 'Share Tech Mono', 'Courier New', 'Monaco', 'Menlo', 'Consolas', 'Roboto Mono', 'Fira Code', 'Source Code Pro', monospace;
-  font-weight: 700;
-  letter-spacing: 1px;
-  text-transform: uppercase;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  text-transform: none; /* Normal case */
 }
 
-/* All text elements */
+/* All text elements - more readable */
 .admin-dashboard span,
 .admin-dashboard p,
 .admin-dashboard div {
-  font-family: 'Share Tech Mono', 'Courier New', 'Monaco', 'Menlo', 'Consolas', 'Roboto Mono', 'Fira Code', 'Source Code Pro', monospace;
-  letter-spacing: 0.3px;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+  letter-spacing: 0.01em;
+  text-transform: none; /* Normal case - much more readable */
+}
+
+/* Keep uppercase only for specific status/alert elements */
+.admin-dashboard .uppercase,
+.admin-dashboard [class*="STATUS"],
+.admin-dashboard [class*="status"] {
   text-transform: uppercase;
+  letter-spacing: 0.05em;
 }
 
 /* Improved scrollbar styling */
 .admin-dashboard ::-webkit-scrollbar {
-  width: 6px;
+  width: 8px; /* Slightly wider for better visibility */
 }
 
 .admin-dashboard ::-webkit-scrollbar-track {
@@ -205,7 +256,7 @@
 
 .admin-dashboard ::-webkit-scrollbar-thumb {
   background: rgba(0, 255, 247, 0.3);
-  border-radius: 3px;
+  border-radius: 4px;
 }
 
 .admin-dashboard ::-webkit-scrollbar-thumb:hover {

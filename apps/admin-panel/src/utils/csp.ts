@@ -6,7 +6,6 @@ export const cspDirectives = {
     "'self'", 
     "'unsafe-inline'", 
     "'unsafe-eval'", // Allow eval in development
-    "https://cdn.gpteng.co", 
     "https://maps.googleapis.com",
     "https://www.gstatic.com"
   ],

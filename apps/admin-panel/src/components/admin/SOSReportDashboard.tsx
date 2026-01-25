@@ -128,182 +128,115 @@ export default function SOSReportDashboard() {
   const [filterType, setFilterType] = useState<string>('all');
   const [dateRange, setDateRange] = useState<string>('all');
 
-  // Mock data for demonstration
+  // Load real reports from database
   useEffect(() => {
-    const mockReports: SOSReport[] = [
-      {
-        id: 'report-001',
-        eventId: 'sos-hist-001',
-        userId: 'user-123',
-        userName: 'John Doe',
-        userPhone: '+91 98765 43210',
-        latitude: 22.3321,
-        longitude: 73.1586,
-        address: 'Vadodara, Gujarat, India',
-        emergencyType: 'Medical Emergency',
-        priority: 'critical',
-        status: 'resolved',
-        triggerTime: new Date(Date.now() - 86400000), // 1 day ago
-        responseTime: new Date(Date.now() - 86395000), // 8.5 minutes later
-        resolutionTime: new Date(Date.now() - 86370000), // 50 minutes later
-        totalDuration: 50,
-        description: 'Chest pain and difficulty breathing. Patient was experiencing severe chest pain.',
-        assignedHelpers: [
-          {
-            id: 'helper-001',
-            name: 'Dr. Sarah Wilson',
-            phone: '+91 98765 43211',
-            assignedTime: new Date(Date.now() - 86398000),
-            arrivalTime: new Date(Date.now() - 86390000),
-            responseTime: 13.3
-          }
-        ],
-        assignedResponders: [
-          {
-            id: 'responder-001',
-            name: 'Ambulance Team Alpha',
-            organization: 'Vadodara Emergency Services',
-            phone: '+91 98765 43212',
-            assignedTime: new Date(Date.now() - 86398000),
-            arrivalTime: new Date(Date.now() - 86370000),
-            responseTime: 50
-          }
-        ],
-        mediaFiles: [
-          {
-            id: 'media-001',
-            type: 'audio',
-            url: '/audio/sos-001-recording.mp3',
-            timestamp: new Date(Date.now() - 86395000),
-            duration: 120,
-            size: 2.4
-          },
-          {
-            id: 'media-002',
-            type: 'video',
-            url: '/video/sos-001-stream.mp4',
-            timestamp: new Date(Date.now() - 86395000),
-            duration: 3000,
-            size: 45.6
-          }
-        ],
-        resolutionNotes: 'Patient transported to hospital. Stable condition. Follow-up required.',
-        feedback: {
-          rating: 5,
-          comment: 'Excellent response time and professional care. Thank you!'
-        },
-        costAnalysis: {
-          helperCost: 2500,
-          responderCost: 15000,
-          totalCost: 17500
-        },
-        performanceMetrics: {
-          responseTimeScore: 9,
-          resolutionTimeScore: 8,
-          userSatisfactionScore: 10,
-          overallScore: 9
-        }
-      },
-      {
-        id: 'report-002',
-        eventId: 'sos-hist-002',
-        userId: 'user-456',
-        userName: 'Jane Smith',
-        userPhone: '+91 98765 43213',
-        latitude: 22.3350,
-        longitude: 73.1600,
-        address: 'Near Railway Station, Vadodara',
-        emergencyType: 'Fire Emergency',
-        priority: 'high',
-        status: 'resolved',
-        triggerTime: new Date(Date.now() - 172800000), // 2 days ago
-        responseTime: new Date(Date.now() - 172794000), // 10 minutes later
-        resolutionTime: new Date(Date.now() - 172680000), // 3.2 hours later
-        totalDuration: 200,
-        description: 'Building fire with smoke visible. Multiple people trapped.',
-        assignedHelpers: [
-          {
-            id: 'helper-002',
-            name: 'Fire Safety Expert Mike',
-            phone: '+91 98765 43214',
-            assignedTime: new Date(Date.now() - 172798000),
-            arrivalTime: new Date(Date.now() - 172790000),
-            responseTime: 13.3
-          }
-        ],
-        assignedResponders: [
-          {
-            id: 'responder-002',
-            name: 'Fire Department Unit 1',
-            organization: 'Vadodara Fire Department',
-            phone: '+91 98765 43215',
-            assignedTime: new Date(Date.now() - 172798000),
-            arrivalTime: new Date(Date.now() - 172794000),
-            responseTime: 6.7
-          },
-          {
-            id: 'responder-003',
-            name: 'Police Unit Bravo',
-            organization: 'Vadodara Police',
-            phone: '+91 98765 43216',
-            assignedTime: new Date(Date.now() - 172796000),
-            arrivalTime: new Date(Date.now() - 172792000),
-            responseTime: 6.7
-          }
-        ],
-        mediaFiles: [
-          {
-            id: 'media-003',
-            type: 'video',
-            url: '/video/sos-002-fire.mp4',
-            timestamp: new Date(Date.now() - 172794000),
-            duration: 12000,
-            size: 180.2
-          },
-          {
-            id: 'media-004',
-            type: 'image',
-            url: '/images/sos-002-smoke.jpg',
-            timestamp: new Date(Date.now() - 172794000),
-            size: 3.2
-          }
-        ],
-        resolutionNotes: 'Fire extinguished successfully. All occupants evacuated safely. No injuries reported.',
-        feedback: {
-          rating: 4,
-          comment: 'Quick response and efficient evacuation. Very professional team.'
-        },
-        costAnalysis: {
-          helperCost: 3000,
-          responderCost: 25000,
-          totalCost: 28000
-        },
-        performanceMetrics: {
-          responseTimeScore: 8,
-          resolutionTimeScore: 7,
-          userSatisfactionScore: 8,
-          overallScore: 8
-        }
+    const loadReports = async () => {
+      try {
+        setIsLoading(true);
+        
+        // Fetch resolved and cancelled SOS alerts from database
+        const { SOSDataService } = await import('@/lib/services/sosDataService');
+        const resolvedEvents = await SOSDataService.getResolvedSOSEvents();
+        
+        // Convert SOS events to reports
+        const reports: SOSReport[] = resolvedEvents.map((event) => {
+          const triggerTime = new Date(event.created_at || Date.now());
+          const responseTime = event.assigned_helper_id || event.assigned_responder_id 
+            ? new Date(event.updated_at || event.created_at || Date.now())
+            : triggerTime;
+          const resolutionTime = event.status === 'resolved' || event.status === 'cancelled'
+            ? new Date(event.updated_at || event.created_at || Date.now())
+            : triggerTime;
+          const totalDuration = Math.round((resolutionTime.getTime() - triggerTime.getTime()) / (1000 * 60));
+          
+          return {
+            id: event.id,
+            eventId: event.id,
+            userId: event.user_id || '',
+            userName: event.user?.name || event.user?.full_name || 'Unknown User',
+            userPhone: event.user?.phone || event.user?.phone_number || '',
+            latitude: event.latitude || 0,
+            longitude: event.longitude || 0,
+            address: event.address || `${event.latitude}, ${event.longitude}`,
+            emergencyType: event.emergency_type || 'Emergency',
+            priority: (event.priority || 'medium') as 'low' | 'medium' | 'high' | 'critical',
+            status: (event.status === 'resolved' ? 'resolved' : event.status === 'cancelled' ? 'cancelled' : 'timeout') as 'resolved' | 'cancelled' | 'timeout',
+            triggerTime,
+            responseTime,
+            resolutionTime,
+            totalDuration,
+            description: event.description || event.emergency_type || 'Emergency situation',
+            assignedHelpers: event.assigned_helper_id ? [{
+              id: event.assigned_helper_id,
+              name: event.assigned_helper?.name || 'Helper',
+              phone: event.assigned_helper?.phone || '',
+              assignedTime: responseTime,
+              responseTime: Math.round((responseTime.getTime() - triggerTime.getTime()) / (1000 * 60))
+            }] : [],
+            assignedResponders: event.assigned_responder_id ? [{
+              id: event.assigned_responder_id,
+              name: event.assigned_responder?.name || 'Responder',
+              organization: event.assigned_responder?.organization || '',
+              phone: event.assigned_responder?.phone || '',
+              assignedTime: responseTime,
+              responseTime: Math.round((responseTime.getTime() - triggerTime.getTime()) / (1000 * 60))
+            }] : [],
+            mediaFiles: [], // TODO: Fetch from sos_media table
+            resolutionNotes: event.status === 'resolved' ? 'Resolved' : event.status === 'cancelled' ? 'Cancelled' : '',
+            feedback: undefined,
+            costAnalysis: {
+              helperCost: 0,
+              responderCost: 0,
+              totalCost: 0
+            },
+            performanceMetrics: {
+              responseTimeScore: 5,
+              resolutionTimeScore: 5,
+              userSatisfactionScore: 5,
+              overallScore: 5
+            }
+          };
+        });
+        
+        setReports(reports);
+        
+        // Calculate stats from real data
+        const resolvedCount = reports.filter(r => r.status === 'resolved').length;
+        const responseTimes = reports.map(r => Math.round((r.responseTime.getTime() - r.triggerTime.getTime()) / (1000 * 60)));
+        const resolutionTimes = reports.map(r => r.totalDuration);
+        const avgResponseTime = responseTimes.length > 0 ? responseTimes.reduce((a, b) => a + b, 0) / responseTimes.length : 0;
+        const avgResolutionTime = resolutionTimes.length > 0 ? resolutionTimes.reduce((a, b) => a + b, 0) / resolutionTimes.length : 0;
+        
+        // Find most common emergency type
+        const emergencyTypes = reports.map(r => r.emergencyType);
+        const typeCounts = emergencyTypes.reduce((acc, type) => {
+          acc[type] = (acc[type] || 0) + 1;
+          return acc;
+        }, {} as Record<string, number>);
+        const topEmergencyType = Object.keys(typeCounts).length > 0 
+          ? Object.keys(typeCounts).reduce((a, b) => typeCounts[a] > typeCounts[b] ? a : b)
+          : 'Emergency';
+        
+        setStats({
+          totalReports: reports.length,
+          resolvedReports: resolvedCount,
+          averageResponseTime: avgResponseTime,
+          averageResolutionTime: avgResolutionTime,
+          averageCost: 0,
+          averageRating: 0,
+          topEmergencyType,
+          mostActiveHour: 'N/A',
+          costSavings: 0
+        });
+      } catch (error) {
+        console.error('Error loading reports:', error);
+        setReports([]);
+      } finally {
+        setIsLoading(false);
       }
-    ];
-
-    const mockStats: ReportStats = {
-      totalReports: 247,
-      resolvedReports: 189,
-      averageResponseTime: 8.5,
-      averageResolutionTime: 45.2,
-      averageCost: 18500,
-      averageRating: 4.2,
-      topEmergencyType: 'Medical Emergency',
-      mostActiveHour: '2:00 PM - 3:00 PM',
-      costSavings: 125000
     };
 
-    setTimeout(() => {
-      setReports(mockReports);
-      setStats(mockStats);
-      setIsLoading(false);
-    }, 1000);
+    loadReports();
   }, []);
 
   // Refresh function
@@ -312,70 +245,99 @@ export default function SOSReportDashboard() {
     try {
       console.log('🔄 Refreshing SOS report data...');
       
-      // Simulate refresh delay
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      // Reload reports from database
+      const { SOSDataService } = await import('@/lib/services/sosDataService');
+      const resolvedEvents = await SOSDataService.getResolvedSOSEvents();
       
-      // Reload mock data
-      const mockReports: SOSReport[] = [
-        {
-          id: 'report-001',
-          eventId: 'sos-001',
-          userId: 'user-123',
-          userName: 'John Doe',
-          userPhone: '+1-555-0123',
-          latitude: 22.3321,
-          longitude: 73.1586,
-          address: '123 Emergency St, City, State 12345',
-          emergencyType: 'Medical Emergency',
-          priority: 'critical',
-          status: 'resolved',
-          triggerTime: new Date('2024-01-15T14:30:00Z'),
-          responseTime: new Date('2024-01-15T14:32:00Z'),
-          resolutionTime: new Date('2024-01-15T15:45:00Z'),
-          totalDuration: 75,
-          description: 'Chest pain and difficulty breathing. Patient was conscious but in distress.',
-          assignedHelpers: [
-            { id: 'helper-001', name: 'Dr. Sarah Johnson', phone: '+1-555-0101', assignedTime: new Date('2024-01-15T14:32:00Z'), arrivalTime: new Date('2024-01-15T14:45:00Z') }
-          ],
-          assignedResponders: [
-            { id: 'responder-001', name: 'EMS Team Alpha', organization: 'City Emergency Services', phone: '+1-555-0201', assignedTime: new Date('2024-01-15T14:32:00Z'), arrivalTime: new Date('2024-01-15T14:50:00Z') }
-          ],
-          mediaFiles: [
-            { id: 'media-001', type: 'video', url: 'https://example.com/video1.mp4', timestamp: new Date('2024-01-15T14:30:00Z'), duration: 120 },
-            { id: 'media-002', type: 'audio', url: 'https://example.com/audio1.mp3', timestamp: new Date('2024-01-15T14:30:00Z'), duration: 180 }
-          ],
-          resolutionNotes: 'Patient transported to hospital. Stable condition. Follow-up required.',
-          feedback: { rating: 5, comment: 'Excellent response time and care.' },
+      // Convert SOS events to reports
+      const reports: SOSReport[] = resolvedEvents.map((event) => {
+        const triggerTime = new Date(event.created_at || Date.now());
+        const responseTime = event.assigned_helper_id || event.assigned_responder_id 
+          ? new Date(event.updated_at || event.created_at || Date.now())
+          : triggerTime;
+        const resolutionTime = event.status === 'resolved' || event.status === 'cancelled'
+          ? new Date(event.updated_at || event.created_at || Date.now())
+          : triggerTime;
+        const totalDuration = Math.round((resolutionTime.getTime() - triggerTime.getTime()) / (1000 * 60));
+        
+        return {
+          id: event.id,
+          eventId: event.id,
+          userId: event.user_id || '',
+          userName: event.user?.name || event.user?.full_name || 'Unknown User',
+          userPhone: event.user?.phone || event.user?.phone_number || '',
+          latitude: event.latitude || 0,
+          longitude: event.longitude || 0,
+          address: event.address || `${event.latitude}, ${event.longitude}`,
+          emergencyType: event.emergency_type || 'Emergency',
+          priority: (event.priority || 'medium') as 'low' | 'medium' | 'high' | 'critical',
+          status: (event.status === 'resolved' ? 'resolved' : event.status === 'cancelled' ? 'cancelled' : 'timeout') as 'resolved' | 'cancelled' | 'timeout',
+          triggerTime,
+          responseTime,
+          resolutionTime,
+          totalDuration,
+          description: event.description || event.emergency_type || 'Emergency situation',
+          assignedHelpers: event.assigned_helper_id ? [{
+            id: event.assigned_helper_id,
+            name: event.assigned_helper?.name || 'Helper',
+            phone: event.assigned_helper?.phone || '',
+            assignedTime: responseTime,
+            responseTime: Math.round((responseTime.getTime() - triggerTime.getTime()) / (1000 * 60))
+          }] : [],
+          assignedResponders: event.assigned_responder_id ? [{
+            id: event.assigned_responder_id,
+            name: event.assigned_responder?.name || 'Responder',
+            organization: event.assigned_responder?.organization || '',
+            phone: event.assigned_responder?.phone || '',
+            assignedTime: responseTime,
+            responseTime: Math.round((responseTime.getTime() - triggerTime.getTime()) / (1000 * 60))
+          }] : [],
+          mediaFiles: [],
+          resolutionNotes: event.status === 'resolved' ? 'Resolved' : event.status === 'cancelled' ? 'Cancelled' : '',
+          feedback: undefined,
           costAnalysis: {
-            responseCost: 2500,
-            medicalCost: 15000,
-            totalCost: 17500,
-            insuranceCoverage: 14000,
-            outOfPocket: 3500
+            helperCost: 0,
+            responderCost: 0,
+            totalCost: 0
           },
-          timeline: [
-            { timestamp: new Date('2024-01-15T14:30:00Z'), event: 'SOS triggered', description: 'Emergency button pressed' },
-            { timestamp: new Date('2024-01-15T14:32:00Z'), event: 'Response initiated', description: 'Helper and responder assigned' },
-            { timestamp: new Date('2024-01-15T14:45:00Z'), event: 'Helper arrived', description: 'Dr. Sarah Johnson on scene' },
-            { timestamp: new Date('2024-01-15T14:50:00Z'), event: 'EMS arrived', description: 'Ambulance and medical team on scene' },
-            { timestamp: new Date('2024-01-15T15:45:00Z'), event: 'Resolved', description: 'Patient transported to hospital' }
-          ]
-        }
-      ];
-
-      const mockStats: ReportStats = {
-        totalReports: mockReports.length,
-        resolvedReports: mockReports.filter(r => r.status === 'resolved').length,
-        averageResponseTime: 2.5,
-        averageResolutionTime: 75,
-        averageRating: 4.8,
-        topEmergencyType: 'Medical Emergency',
-        mostActiveHour: '2:00 PM - 3:00 PM',
-        costSavings: 15000
-      };
-
-      setReports(mockReports);
-      setStats(mockStats);
+          performanceMetrics: {
+            responseTimeScore: 5,
+            resolutionTimeScore: 5,
+            userSatisfactionScore: 5,
+            overallScore: 5
+          }
+        };
+      });
+      
+      setReports(reports);
+      
+      // Recalculate stats
+      const resolvedCount = reports.filter(r => r.status === 'resolved').length;
+      const responseTimes = reports.map(r => Math.round((r.responseTime.getTime() - r.triggerTime.getTime()) / (1000 * 60)));
+      const resolutionTimes = reports.map(r => r.totalDuration);
+      const avgResponseTime = responseTimes.length > 0 ? responseTimes.reduce((a, b) => a + b, 0) / responseTimes.length : 0;
+      const avgResolutionTime = resolutionTimes.length > 0 ? resolutionTimes.reduce((a, b) => a + b, 0) / resolutionTimes.length : 0;
+      
+      const emergencyTypes = reports.map(r => r.emergencyType);
+      const typeCounts = emergencyTypes.reduce((acc, type) => {
+        acc[type] = (acc[type] || 0) + 1;
+        return acc;
+      }, {} as Record<string, number>);
+      const topEmergencyType = Object.keys(typeCounts).length > 0 
+        ? Object.keys(typeCounts).reduce((a, b) => typeCounts[a] > typeCounts[b] ? a : b)
+        : 'Emergency';
+      
+      setStats({
+        totalReports: reports.length,
+        resolvedReports: resolvedCount,
+        averageResponseTime: avgResponseTime,
+        averageResolutionTime: avgResolutionTime,
+        averageCost: 0,
+        averageRating: 0,
+        topEmergencyType,
+        mostActiveHour: 'N/A',
+        costSavings: 0
+      });
       console.log('✅ SOS report data refreshed successfully');
     } catch (error) {
       console.error('❌ Error refreshing SOS report data:', error);

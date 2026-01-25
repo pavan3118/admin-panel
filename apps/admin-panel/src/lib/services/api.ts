@@ -15,6 +15,115 @@ import {
 } from '@/types/sos';
 
 export class APIService {
+  /**
+   * Helper function to enrich SOS events with user information from users table
+   */
+  static async enrichEventsWithUserData(events: any[]): Promise<any[]> {
+    try {
+      if (!events || events.length === 0) return events;
+
+      // Get unique user IDs from events
+      const userIds = [...new Set(events.map(event => event.user_id).filter(Boolean))];
+      
+      if (userIds.length === 0) return events;
+
+      // Fetch user data for all user IDs - select ALL columns from users table
+      const { data: users, error: usersError } = await supabase
+        .from('users')
+        .select('*')
+        .in('id', userIds);
+
+      if (usersError) {
+        console.warn('⚠️ Error fetching user data:', usersError);
+        return events;
+      }
+
+      // Create a map of ALL user data for quick lookup - preserve complete user records
+      const userMap = new Map();
+      (users || []).forEach(user => {
+        // Store the complete user object with all fields
+        userMap.set(user.id, user);
+      });
+
+      // Enrich events with complete user data
+      return events.map(event => {
+        const userData = userMap.get(event.user_id);
+        
+        // Extract display-friendly values with fallbacks
+        const displayName = userData?.full_name || userData?.name || 
+          (userData?.first_name && userData?.last_name 
+            ? `${userData.first_name} ${userData.last_name}`.trim()
+            : '') || 
+          userData?.email?.split('@')[0] || 
+          'Unknown User';
+        
+        // Handle both phone and phone_number fields
+        const displayPhone = userData?.phone || userData?.phone_number || null;
+        
+        return {
+          ...event,
+          // Use user data from users table, fallback to sos_alerts fields
+          user_name: displayName || event.user_name || event.userName || event.user_id || 'Unknown User',
+          user_phone: displayPhone || event.user_phone || event.phone || 'N/A',
+          user_email: userData?.email || event.user_email || event.email || null,
+          // Attach complete user object with ALL fields for full access
+          user: userData ? {
+            // Core identity fields
+            id: userData.id,
+            email: userData.email || null,
+            full_name: userData.full_name || null,
+            first_name: userData.first_name || null,
+            last_name: userData.last_name || null,
+            name: userData.name || null,
+            // Phone fields (handle both phone and phone_number)
+            phone: userData.phone || userData.phone_number || null,
+            phone_number: userData.phone_number || userData.phone || null,
+            // Emergency contact information
+            emergency_contact_name: userData.emergency_contact_name || null,
+            emergency_contact_phone: userData.emergency_contact_phone || null,
+            emergency_contact_relationship: userData.emergency_contact_relationship || null,
+            // Role and type
+            role: userData.role || null,
+            user_type: userData.user_type || null,
+            // Personal information
+            blood_group: userData.blood_group || null,
+            date_of_birth: userData.date_of_birth || null,
+            address: userData.address || null,
+            emergency_notes: userData.emergency_notes || null,
+            // Location
+            latitude: userData.latitude || null,
+            longitude: userData.longitude || null,
+            // Status flags
+            is_active: userData.is_active ?? null,
+            is_available: userData.is_available ?? null,
+            is_verified: userData.is_verified ?? null,
+            // Onboarding status
+            onboarding_completed: userData.onboarding_completed ?? null,
+            personal_info_completed: userData.personal_info_completed ?? null,
+            pin_created: userData.pin_created ?? null,
+            permissions_granted: userData.permissions_granted ?? null,
+            // Preferences and device info
+            emergency_preferences: userData.emergency_preferences || null,
+            device_info: userData.device_info || null,
+            fcm_token: userData.fcm_token || null,
+            // Activity tracking
+            last_activity: userData.last_activity || null,
+            last_active_at: userData.last_active_at || null,
+            // Timestamps
+            created_at: userData.created_at || null,
+            updated_at: userData.updated_at || null,
+            // Display-friendly computed fields
+            displayName: displayName,
+            displayPhone: displayPhone || 'N/A'
+          } : undefined
+        };
+      });
+    } catch (error) {
+      console.error('❌ Error enriching events with user data:', error);
+      return events;
+    }
+  }
+
   // SOS Events
   static async getSOSEvents(filters?: SOSEventFilters): Promise<{ events: SOSEvent[]; error: any }> {
     try {
@@ -63,7 +172,10 @@ export class APIService {
         return { events: [], error };
       }
 
-      return { events: events || [], error: null };
+      // Enrich events with user data from users table
+      const enrichedEvents = await this.enrichEventsWithUserData(events || []);
+
+      return { events: enrichedEvents, error: null };
     } catch (error) {
       console.warn('Exception fetching SOS events:', error);
       return { events: [], error };
@@ -80,7 +192,11 @@ export class APIService {
 
       if (error) throw error;
 
-      return { event, error: null };
+      // Enrich event with user data from users table
+      const enrichedEvents = await this.enrichEventsWithUserData([event]);
+      const enrichedEvent = enrichedEvents[0] || event;
+
+      return { event: enrichedEvent, error: null };
     } catch (error) {
       return { event: null, error };
     }
@@ -578,45 +694,65 @@ export class APIService {
     }
   }
 
-  // Route calculation
+  // Route calculation using MapMyIndia API
   static async calculateRoute(
-    from: [number, number],
-    to: [number, number]
+    from: [number, number], // [lat, lng]
+    to: [number, number]    // [lat, lng]
   ): Promise<{ route: any; error: any }> {
     try {
-      // This would integrate with Google Directions API or Mapbox Directions API
-      // For now, return a mock route
-      const distance = Math.sqrt(
-        Math.pow(from[0] - to[0], 2) + Math.pow(from[1] - to[1], 2)
-      ) * 111; // Rough conversion to km
+      // Import MapMyIndia API service
+      const { default: MapMyIndiaApiService } = await import('./mapmyindiaApiService');
+      
+      // Get directions from MapMyIndia API
+      const result = await MapMyIndiaApiService.getDirections(
+        from,
+        to,
+        [], // No waypoints
+        {
+          geometries: 'polyline',
+          overview: 'full',
+          steps: true,
+          withTraffic: true,
+          vehicle: 'car'
+        }
+      );
 
+      if (!result.routes || result.routes.length === 0) {
+        throw new Error('No routes found');
+      }
+
+      // Use the first route
+      const firstRoute = result.routes[0];
+      
+      // Convert to expected format
       const route = {
-        distance: distance,
-        duration: distance * 60, // Rough estimate: 1km = 1 minute
-        polyline: [from, to],
-        steps: [
-          {
-            distance: distance,
-            duration: distance * 60,
-            instruction: `Head to destination`,
+        distance: firstRoute.distance, // in meters
+        duration: firstRoute.duration, // in seconds
+        polyline: firstRoute.geometry?.coordinates || [from, to],
+        steps: firstRoute.legs?.flatMap((leg: any) => 
+          leg.steps?.map((step: any) => ({
+            distance: step.distance || 0,
+            duration: step.duration || 0,
+            instruction: step.maneuver?.instruction || step.instruction || 'Continue',
             maneuver: {
-              type: 'arrive',
-              location: to,
+              type: step.maneuver?.type || 'continue',
+              location: step.geometry?.coordinates?.[0] || to,
             },
-          },
-        ],
+          })) || []
+        ) || [],
         summary: {
-          totalDistance: distance,
-          totalDuration: distance * 60,
-          traffic: 'low' as const,
+          totalDistance: firstRoute.distance,
+          totalDuration: firstRoute.duration,
+          traffic: 'unknown' as const,
           tolls: false,
           ferries: false,
         },
       };
 
       return { route, error: null };
-    } catch (error) {
-      return { route: null, error };
+    } catch (error: any) {
+      console.error('Route calculation error:', error);
+      return { route: null, error: error.message || 'Failed to calculate route' };
     }
   }
 } 

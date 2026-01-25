@@ -5,7 +5,6 @@ export const cspDirectives = {
   'script-src': [
     "'self'", 
     "'unsafe-inline'", 
-    "https://cdn.gpteng.co", 
     "https://maps.googleapis.com",
     "https://www.gstatic.com"
   ],

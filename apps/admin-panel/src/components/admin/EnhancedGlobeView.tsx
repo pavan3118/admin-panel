@@ -240,13 +240,17 @@ const EnhancedGlobeView: React.FC<GlobeViewProps> = ({ isVisible, onClose, alert
     }
   }, [controls.autoRotate]);
 
-  // Update time
+  // Update time (optimized: every 5 seconds instead of 1 second)
   useEffect(() => {
     const timer = setInterval(() => {
       setCurrentTime(new Date());
-    }, 1000);
+    }, 5000);
 
-    return () => clearInterval(timer);
+    return () => {
+      if (timer) {
+        clearInterval(timer);
+      }
+    };
   }, []);
 
   const getAlertColor = (type: string, priority: string) => {

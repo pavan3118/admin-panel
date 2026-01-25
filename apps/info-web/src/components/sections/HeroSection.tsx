@@ -16,8 +16,15 @@ const HeroSection = () => {
       
       <div className="container relative z-10 flex flex-col items-center justify-center text-center">
         <div className="max-w-4xl">
+          <div className="flex justify-center mb-6">
+            <img 
+              src="/removebg.png" 
+              alt="Advance SOS Max Logo" 
+              className="h-24 w-auto md:h-32 lg:h-40 object-contain"
+            />
+          </div>
           <h1 className="text-4xl md:text-5xl lg:text-6xl font-extrabold tracking-tight mb-6">
-            <span className="block text-white">Advance SOS – Redefining</span>
+            <span className="block text-white">Advance SOS Max – Redefining</span>
             <span className="block bg-gradient-to-r from-sos-red to-sos-blue bg-clip-text text-transparent">Emergency Response</span>
           </h1>
           

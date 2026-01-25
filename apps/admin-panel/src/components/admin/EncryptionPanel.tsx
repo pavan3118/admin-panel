@@ -128,15 +128,30 @@ export const EncryptionPanel: React.FC = () => {
         id: '3',
         name: 'Legacy AES-128 Key',
         algorithm: 'AES-128',
-        status: 'expired',
+        status: 'active',
         created: new Date(Date.now() - 86400000 * 30), // 30 days ago
-        expires: new Date(Date.now() - 86400000 * 1), // 1 day ago
+        expires: new Date(Date.now() + 86400000 * 30), // 30 days from now
         usage: 0
       }
     ];
 
     setEncryptionKeys(keys);
     setMetrics(prev => ({ ...prev, activeKeys: keys.filter(k => k.status === 'active').length }));
+
+    // Check and update expired keys periodically
+    const checkExpiredKeys = () => {
+      setEncryptionKeys(prev => prev.map(key => {
+        const now = new Date();
+        if (key.expires < now && key.status !== 'expired') {
+          return { ...key, status: 'expired' as const };
+        }
+        return key;
+      }));
+    };
+
+    // Check immediately and then every minute
+    checkExpiredKeys();
+    const expiredCheckInterval = setInterval(checkExpiredKeys, 60000);
 
     // Initialize security audits
     const audits: SecurityAudit[] = [
@@ -175,7 +190,14 @@ export const EncryptionPanel: React.FC = () => {
     ];
 
     setSecurityAudits(audits);
+
+    return () => clearInterval(expiredCheckInterval);
   }, []);
+
+  // Update active keys count when keys change
+  useEffect(() => {
+    setMetrics(prev => ({ ...prev, activeKeys: encryptionKeys.filter(k => k.status === 'active').length }));
+  }, [encryptionKeys]);
 
   const handleToggleEncryption = async () => {
     try {

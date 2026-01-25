@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { 
   AlertTriangle, 
   Clock, 
@@ -71,9 +71,9 @@ const SOSHistoryDashboard: React.FC = () => {
     successRate: 0
   });
 
-  // Update time every second
+  // ✅ PERFORMANCE FIX: Update time every 5 seconds instead of every second
   useEffect(() => {
-    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+    const timer = setInterval(() => setCurrentTime(new Date()), 5000);
     return () => clearInterval(timer);
   }, []);
 
@@ -204,7 +204,8 @@ const SOSHistoryDashboard: React.FC = () => {
     };
   }, [sosEvents]);
 
-  const calculateStats = (events: SOSHistoryEvent[]) => {
+  // ✅ PERFORMANCE FIX: Memoized stats calculation
+  const calculateStats = useCallback((events: SOSHistoryEvent[]) => {
     const totalEvents = events.length;
     const resolved = events.filter(e => e.status === 'resolved').length;
     const cancelled = events.filter(e => e.status === 'cancelled').length;
@@ -236,17 +237,20 @@ const SOSHistoryDashboard: React.FC = () => {
       respondersInvolved,
       successRate
     });
-  };
+  }, []);
 
-  const filteredEvents = sosEvents.filter(event => {
-    const matchesSearch = event.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         event.emergency_type.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         event.user?.name?.toLowerCase().includes(searchQuery.toLowerCase());
-    
-    const matchesStatus = statusFilter === 'all' || event.status === statusFilter;
-    
-    return matchesSearch && matchesStatus;
-  });
+  // ✅ PERFORMANCE FIX: Memoized filtered events to prevent recalculation on every render
+  const filteredEvents = useMemo(() => {
+    return sosEvents.filter(event => {
+      const matchesSearch = event.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                           event.emergency_type.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                           event.user?.name?.toLowerCase().includes(searchQuery.toLowerCase());
+      
+      const matchesStatus = statusFilter === 'all' || event.status === statusFilter;
+      
+      return matchesSearch && matchesStatus;
+    });
+  }, [sosEvents, searchQuery, statusFilter]);
 
   const handleRefresh = async () => {
     try {
@@ -323,14 +327,6 @@ const SOSHistoryDashboard: React.FC = () => {
             <Button
               size="sm"
               variant="outline"
-              className="bg-green-500/20 text-green-300 border-green-400 hover:bg-green-500/30 transition-all duration-200 text-sm"
-            >
-              <Lock className="w-3 h-3 mr-1" />
-              Encryption
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
               className="bg-red-500/20 text-red-300 border-red-400 hover:bg-red-500/30 transition-all duration-200 text-sm"
             >
               <Maximize2 className="w-3 h-3 mr-1" />
@@ -343,14 +339,6 @@ const SOSHistoryDashboard: React.FC = () => {
             >
               <Wifi className="w-3 h-3 mr-1" />
               Connection Mode
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="bg-red-500/20 text-red-300 border-red-400 hover:bg-red-500/30 transition-all duration-200 text-sm"
-            >
-              <Settings className="w-3 h-3 mr-1" />
-              Manual Override
             </Button>
             <Button
               size="sm"
@@ -676,7 +664,7 @@ const SOSHistoryDashboard: React.FC = () => {
                         {selectedEvent.user && (
                           <div>
                             <div className="text-sm font-medium text-white mb-1">User</div>
-                            <div className="text-xs text-gray-300">{selectedEvent.user.name}</div>
+                            <div className="text-xs text-gray-300">{selectedEvent.user.displayName || selectedEvent.user.full_name || selectedEvent.user.name || 'Unknown User'}</div>
                           </div>
                         )}
                       </div>

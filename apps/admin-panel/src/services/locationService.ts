@@ -336,8 +336,8 @@ export const getCurrentLocation = (options?: {
 
     const geolocationOptions = {
       enableHighAccuracy: options?.enableHighAccuracy ?? false, // Default to false for faster initial location
-      timeout: options?.timeout ?? 15000, // Increased back to 15 seconds for better reliability
-      maximumAge: options?.maximumAge ?? 300000 // Increased to 5 minutes for better caching
+      timeout: options?.timeout ?? 30000, // Increased to 30 seconds for better reliability
+      maximumAge: options?.maximumAge ?? 600000 // Increased to 10 minutes for better caching
     };
 
     navigator.geolocation.getCurrentPosition(
@@ -419,15 +419,20 @@ export const getCurrentLocation = (options?: {
             address: 'Vadodara, India'
           };
           
-          console.warn('GPS failed, using fallback location:', fallbackLocation);
-          console.warn('Location error:', errorMessage);
+          // Only log once to reduce console noise
+          if (!currentLocation || currentLocation.lat !== fallbackLocation.lat) {
+            console.warn('📍 GPS unavailable, using fallback location (Vadodara, India)');
+          }
           
-          // Show a warning toast instead of error
-          toast({
-            title: "Location Warning",
-            description: `${errorMessage} Using approximate location.`,
-            variant: "default",
-          });
+          // Don't show toast for timeout/fallback - it's expected behavior
+          // Only show toast for permission denied
+          if (error.code === error.PERMISSION_DENIED) {
+            toast({
+              title: "Location Access Required",
+              description: "Please enable location access for better accuracy.",
+              variant: "default",
+            });
+          }
           
           currentLocation = fallbackLocation;
           resolve(fallbackLocation);

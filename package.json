@@ -7,14 +7,17 @@
     "build:info-web": "cd apps/info-web && npm install && npm run build",
     "build:admin-panel": "cd apps/admin-panel && npm install && npm run build",
     "dev": "concurrently \"npm run dev:info-web\" \"npm run dev:admin-panel\"",
-    "dev:info-web": "cd apps/info-web && npm run dev",
+    "dev:info-web": "cd apps/info-web && npm run dev -- --port 8080",
     "dev:admin-panel": "cd apps/admin-panel && npm run dev -- --port 8081",
     "clean": "rimraf dist",
     "test-build": "node scripts/test-build.js"
   },
   "devDependencies": {
-    "rimraf": "^5.0.0",
-    "concurrently": "^8.2.2"
+    "concurrently": "^8.2.2",
+    "rimraf": "^5.0.0"
   },
-  "private": true
-} 
+  "private": true,
+  "dependencies": {
+    "mediasoup-client": "^3.18.3"
+  }
+}
