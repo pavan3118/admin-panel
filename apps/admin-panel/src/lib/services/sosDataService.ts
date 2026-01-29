@@ -2,6 +2,18 @@ import { supabase } from '../supabase';
 
 // Comprehensive SOS Data Service for Admin Panel
 export class SOSDataService {
+  private static instance: SOSDataService | null = null;
+
+  /**
+   * Get singleton instance of SOSDataService
+   */
+  static getInstance(): SOSDataService {
+    if (!SOSDataService.instance) {
+      SOSDataService.instance = new SOSDataService();
+    }
+    return SOSDataService.instance;
+  }
+
   /**
    * Helper function to enrich SOS alerts with user information from users table
    */

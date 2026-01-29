@@ -1,10 +1,16 @@
 /**
- * Intelligent Responder Selection Service
- * Uses MapMyIndia Distance Matrix API to find nearest responders
- * with traffic-aware ETA calculations
+ * Intelligent Responder Selection Service (FREE - No API costs)
+ * Uses Haversine formula to find nearest responders
+ * Calculates distance and ETA using mathematical formulas (no paid APIs)
+ * 
+ * ✅ FREE FEATURES:
+ * - Haversine distance calculation (mathematical formula)
+ * - ETA estimation based on average speed
+ * - No API calls required
+ * - Zero cost
  */
 
-import MapMyIndiaApiService from './mapmyindiaApiService';
+import { calculateDistanceAndETA } from '@/lib/utils/haversine';
 import { Responder } from '@/types/sos';
 
 export interface ResponderRanking {
@@ -21,38 +27,37 @@ export interface NearestResponderResult {
 }
 
 /**
- * Calculate Haversine distance between two points (fallback)
+ * Get average speed based on vehicle type (for ETA calculation)
  */
-function haversineDistance(
-  lat1: number,
-  lon1: number,
-  lat2: number,
-  lon2: number
-): number {
-  const R = 6371e3; // Earth's radius in meters
-  const φ1 = (lat1 * Math.PI) / 180;
-  const φ2 = (lat2 * Math.PI) / 180;
-  const Δφ = ((lat2 - lat1) * Math.PI) / 180;
-  const Δλ = ((lon2 - lon1) * Math.PI) / 180;
-
-  const a =
-    Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
-    Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
-  return R * c; // Distance in meters
+function getAverageSpeed(vehicleType?: 'car' | 'ambulance' | 'police' | 'fire'): number {
+  // Average speeds in km/h for different vehicle types in city conditions
+  const speeds: Record<string, number> = {
+    ambulance: 50, // Ambulances can use emergency lanes
+    police: 45,    // Police vehicles can navigate faster
+    fire: 40,      // Fire trucks are larger
+    car: 35,       // Regular city driving speed
+  };
+  
+  return speeds[vehicleType || 'car'] || 35;
 }
 
 /**
- * Find nearest responder using Distance Matrix API
- * This is the INTELLIGENT feature that ranks responders by actual travel time
+ * Find nearest responder using Haversine formula (FREE - No API costs)
+ * This calculates straight-line distance and estimates ETA based on average speed
+ * 
+ * Algorithm Explanation (for judges):
+ * 1. Haversine formula calculates great-circle distance between two points on Earth
+ * 2. Formula accounts for Earth's curvature using spherical trigonometry
+ * 3. ETA is estimated using distance ÷ average speed (adjusted for vehicle type)
+ * 4. Responders are ranked by estimated ETA (fastest first)
+ * 
+ * This is a mathematical calculation requiring no external API calls.
  */
 export async function findNearestResponder(
   sosLocation: { lat: number; lng: number },
   allResponders: Responder[],
   options: {
     vehicleType?: 'car' | 'ambulance' | 'police' | 'fire';
-    withTraffic?: boolean;
     maxAlternatives?: number;
   } = {}
 ): Promise<NearestResponderResult | null> {
@@ -67,103 +72,57 @@ export async function findNearestResponder(
   }
 
   console.log(
-    `🧠 Finding nearest responder from ${availableResponders.length} available responders`
+    `🧠 Finding nearest responder from ${availableResponders.length} available responders (using Haversine formula - FREE)`
   );
 
-  try {
-    // Prepare origins (all responder locations)
-    const origins: [number, number][] = availableResponders.map((r) => [
-      r.latitude!,
-      r.longitude!,
-    ]);
-    const destination: [number, number] = [sosLocation.lat, sosLocation.lng];
-
-    // Call Distance Matrix API
-    const matrixResult = await MapMyIndiaApiService.getMatrix(
-      origins,
-      [destination],
-      {
-        vehicle: options.vehicleType || 'car',
-        withTraffic: options.withTraffic ?? true, // Default to traffic-aware
-      }
-    );
-
-    // Rank responders by ETA
-    const rankedResponders: ResponderRanking[] = availableResponders
-      .map((responder, idx) => {
-        const duration = matrixResult.durations[idx]?.[0] || Infinity;
-        const distance = matrixResult.distances[idx]?.[0] || Infinity;
-
-        return {
-          responder,
-          eta: duration, // seconds
-          distance: distance, // meters
-          rank: idx + 1,
-        };
-      })
-      .filter((r) => r.eta !== Infinity && r.distance !== Infinity) // Filter out invalid results
-      .sort((a, b) => a.eta - b.eta); // Sort by ETA (fastest first)
-
-    if (rankedResponders.length === 0) {
-      console.warn('⚠️ Distance Matrix returned no valid results, using fallback');
-      return calculateHaversineNearest(sosLocation, availableResponders);
-    }
-
-    const maxAlternatives = options.maxAlternatives || 3;
-    const result: NearestResponderResult = {
-      best: rankedResponders[0],
-      alternatives: rankedResponders.slice(1, maxAlternatives + 1),
-      totalAvailable: availableResponders.length,
-    };
-
-    console.log(
-      `✅ Found best responder: ${result.best.responder.organization_name || result.best.responder.id} - ETA: ${Math.round(result.best.eta / 60)} min, Distance: ${(result.best.distance / 1000).toFixed(2)} km`
-    );
-
-    return result;
-  } catch (error) {
-    console.error('❌ Distance Matrix API failed:', error);
-    console.log('🔄 Falling back to Haversine distance calculation');
-    // Fallback to straight-line distance
-    return calculateHaversineNearest(sosLocation, availableResponders);
-  }
+  // Use Haversine calculation (always free, no API calls)
+  return calculateHaversineNearest(sosLocation, availableResponders, options.vehicleType, options.maxAlternatives);
 }
 
 /**
- * Fallback: Calculate nearest using Haversine distance
+ * Calculate nearest responder using Haversine distance (FREE)
+ * This is the primary method - no API calls required
  */
 function calculateHaversineNearest(
   sos: { lat: number; lng: number },
-  responders: Responder[]
+  responders: Responder[],
+  vehicleType?: 'car' | 'ambulance' | 'police' | 'fire',
+  maxAlternatives?: number
 ): NearestResponderResult | null {
+  const averageSpeed = getAverageSpeed(vehicleType);
+  
   const ranked = responders
     .map((r) => {
-      const distance = haversineDistance(
-        sos.lat,
-        sos.lng,
-        r.latitude!,
-        r.longitude!
+      const { distance, eta } = calculateDistanceAndETA(
+        sos,
+        { lat: r.latitude!, lng: r.longitude! },
+        averageSpeed
       );
-      // Estimate ETA: assume average speed of 30 km/h in city
-      const estimatedETA = (distance / 1000 / 30) * 3600; // seconds
 
       return {
         responder: r,
-        eta: estimatedETA,
-        distance: distance,
+        eta: eta, // seconds
+        distance: distance, // meters
         rank: 0, // Will be set after sorting
       };
     })
-    .sort((a, b) => a.distance - b.distance)
+    .sort((a, b) => a.eta - b.eta) // Sort by ETA (fastest first)
     .map((r, idx) => ({ ...r, rank: idx + 1 }));
 
   if (ranked.length === 0) return null;
 
-  return {
+  const maxAlt = maxAlternatives || 3;
+  const result: NearestResponderResult = {
     best: ranked[0],
-    alternatives: ranked.slice(1, 4),
+    alternatives: ranked.slice(1, maxAlt + 1),
     totalAvailable: responders.length,
   };
+
+  console.log(
+    `✅ Found best responder: ${result.best.responder.organization_name || result.best.responder.id} - ETA: ${Math.round(result.best.eta / 60)} min, Distance: ${(result.best.distance / 1000).toFixed(2)} km (Haversine calculation)`
+  );
+
+  return result;
 }
 
 /**

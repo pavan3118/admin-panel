@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -119,13 +119,41 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
   const [diagnosticsResult, setDiagnosticsResult] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<string>('history');
 
-  // Handlers
-  const handleViewDetails = (event: SOSHistoryEvent) => {
-    setSelectedEvent(event);
-    setActiveTab('details');
-  };
+  // ✅ OPTIMIZED: Stable callbacks for event actions
+  const handleViewDetailsClick = useCallback((e: React.MouseEvent) => {
+    const eventId = e.currentTarget.dataset.eventId;
+    const event = events.find(ev => ev.id === eventId);
+    if (event) {
+      setSelectedEvent(event);
+      setActiveTab('details');
+    }
+  }, [events]);
 
-  const handleDownloadReport = (event: SOSHistoryEvent) => {
+  const handleMapFocusClick = useCallback((e: React.MouseEvent) => {
+    const eventId = e.currentTarget.dataset.eventId;
+    const event = events.find(ev => ev.id === eventId);
+    if (event && onMapFocus && event.latitude && event.longitude) {
+      const eventLabel = event.address && event.address !== 'Location not specified' 
+        ? `${event.userName || 'SOS Event'} - ${event.address}`
+        : `${event.userName || 'SOS Event'} - ${event.emergencyType || 'Emergency'}`;
+        
+      onMapFocus(event.latitude, event.longitude, {
+        persist: false,
+        label: eventLabel,
+        sosId: event.id,
+        sosEvent: event,
+        autoOpenPopup: true
+      });
+    } else if (event && (!event.latitude || !event.longitude)) {
+      alert('No location data available for this event');
+    }
+  }, [events, onMapFocus]);
+
+  const handleDownloadClick = useCallback((e: React.MouseEvent<HTMLElement>) => {
+    const eventId = (e.currentTarget as HTMLElement).dataset.eventId;
+    const event = events.find(ev => ev.id === eventId);
+    if (!event) return;
+
     try {
       const report = {
         id: event.id,
@@ -173,11 +201,10 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
       console.error('❌ Failed to generate report:', error);
       alert('Failed to download report. Please try again.');
     }
-  };
+  }, [events]);
 
-  // Load real data from SOS Data Service
-  useEffect(() => {
-    const loadHistoryData = async () => {
+  // ✅ OPTIMIZED: Extract loadHistoryData to useCallback
+  const loadHistoryData = useCallback(async () => {
       try {
         console.log('📊 Loading SOS history data...');
         
@@ -379,10 +406,12 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
       } finally {
         setIsLoading(false);
       }
-    };
+    }, []);
 
+  // Load data on mount
+  useEffect(() => {
     loadHistoryData();
-  }, []);
+  }, [loadHistoryData]);
 
   // Run database diagnostics
   const handleRunDiagnostics = async () => {
@@ -561,22 +590,28 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
     return `${hours}h ${mins}m`;
   };
 
-  const filteredEvents = events.filter(event => {
-    const matchesSearch = event.userName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         event.emergencyType.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         event.address.toLowerCase().includes(searchTerm.toLowerCase());
+  // ✅ OPTIMIZED: Memoize filtered events
+  const filteredEvents = useMemo(() => {
+    const searchLower = searchTerm.toLowerCase(); // Cache lowercase once
     
-    // Handle status filter - check both exact match and lowercase match
-    let matchesStatus = true;
-    if (filterStatus !== 'all') {
-      matchesStatus = event.status?.toLowerCase() === filterStatus.toLowerCase() ||
-                     (filterStatus === 'active' && (event.status === 'active' || event.status === 'pending'));
-    }
-    
-    const matchesType = filterType === 'all' || event.emergencyType === filterType;
-    
-    return matchesSearch && matchesStatus && matchesType;
-  });
+    return events.filter(event => {
+      // Search matching
+      const matchesSearch = 
+        event.userName.toLowerCase().includes(searchLower) ||
+        event.emergencyType.toLowerCase().includes(searchLower) ||
+        event.address.toLowerCase().includes(searchLower);
+      
+      // Status matching
+      const matchesStatus = filterStatus === 'all' || 
+                           event.status?.toLowerCase() === filterStatus.toLowerCase() ||
+                           (filterStatus === 'active' && (event.status === 'active' || event.status === 'pending'));
+      
+      // Type matching
+      const matchesType = filterType === 'all' || event.emergencyType === filterType;
+      
+      return matchesSearch && matchesStatus && matchesType;
+    });
+  }, [events, searchTerm, filterStatus, filterType]);
 
   if (isLoading) {
     return (
@@ -806,7 +841,8 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => handleViewDetails(event)}
+                          data-event-id={event.id}
+                          onClick={handleViewDetailsClick}
                           className="text-blue-400 border-blue-400 hover:bg-blue-400/20"
                         >
                           <Eye className="h-4 w-4 mr-1" />
@@ -815,23 +851,8 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
                         <Button 
                           size="sm" 
                           variant="outline" 
-                          onClick={() => {
-                            if (onMapFocus && event.latitude && event.longitude) {
-                              const eventLabel = event.address && event.address !== 'Location not specified' 
-                                ? `${event.userName || 'SOS Event'} - ${event.address}`
-                                : `${event.userName || 'SOS Event'} - ${event.emergencyType || 'Emergency'}`;
-                              
-                              onMapFocus(event.latitude, event.longitude, {
-                                persist: false,
-                                label: eventLabel,
-                                sosId: event.id,
-                                sosEvent: event, // Pass full SOS event
-                                autoOpenPopup: true // Auto-open popup
-                              });
-                            } else if (!event.latitude || !event.longitude) {
-                              alert('No location data available for this event');
-                            }
-                          }}
+                          data-event-id={event.id}
+                          onClick={handleMapFocusClick}
                           className="text-cyan-400 border-cyan-400 hover:bg-cyan-400/20"
                         >
                           <MapPin className="h-4 w-4 mr-1" />
@@ -840,7 +861,8 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => handleDownloadReport(event)}
+                          data-event-id={event.id}
+                          onClick={handleDownloadClick}
                           className="text-green-400 border-green-400 hover:bg-green-400/20"
                         >
                           <Download className="h-4 w-4 mr-1" />

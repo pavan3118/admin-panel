@@ -185,21 +185,47 @@ export class AdminDataService {
 
   /**
    * Get responders (emergency responders available for SOS)
-   * Uses 'users' table with user_type='responder' filter (consistent with schema)
+   * ✅ FIXED: Uses 'responders' table joined with 'users' table (consistent with schema)
    */
   static async getResponders(filters?: { is_available?: boolean; user_id?: string }) {
     try {
+      // ✅ FIXED: Use responders table joined with users table
       let query = supabase
-        .from('users')
-        .select('*')
-        .eq('user_type', 'responder')
+        .from('responders')
+        .select(`
+          id,
+          user_id,
+          organization_name,
+          badge_number,
+          vehicle_type,
+          is_available,
+          is_on_duty,
+          verification_status,
+          rating,
+          total_responses,
+          created_at,
+          updated_at,
+          users:user_id (
+            id,
+            name,
+            phone,
+            phone_number,
+            email,
+            full_name,
+            first_name,
+            last_name,
+            avatar_url,
+            is_verified,
+            is_active
+          )
+        `)
         .order('created_at', { ascending: false });
 
       if (filters?.is_available !== undefined) {
         query = query.eq('is_available', filters.is_available);
       }
       if (filters?.user_id) {
-        query = query.eq('id', filters.user_id);
+        query = query.eq('user_id', filters.user_id);
       }
 
       const { data, error } = await query;
@@ -210,7 +236,22 @@ export class AdminDataService {
         }
         throw error;
       }
-      return { data: data || [], error: null };
+
+      // Map to include user data
+      const mappedData = (data || []).map((r: any) => {
+        const user = Array.isArray(r.users) ? r.users[0] : r.users;
+        return {
+          ...r,
+          // Add user fields to top level for easier access
+          name: user?.name || user?.full_name || r.organization_name,
+          phone: user?.phone || user?.phone_number,
+          email: user?.email,
+          avatar_url: user?.avatar_url,
+          is_verified: r.verification_status === 'verified',
+        };
+      });
+
+      return { data: mappedData, error: null };
     } catch (error) {
       console.error('Error fetching responders:', error);
       return { data: [], error };

@@ -1,10 +1,9 @@
 import { supabase } from '../supabase';
 import { RealtimeChannel } from '@supabase/supabase-js';
-import { sosEventBatcher, helperBatcher, responderBatcher, hospitalBatcher } from './realtimeBatcher';
+import { sosEventBatcher, responderBatcher, hospitalBatcher } from './realtimeBatcher';
 
 interface RealtimeCallbacks {
   onSOSEvent?: (payload: any) => void;
-  onHelper?: (payload: any) => void;
   onResponder?: (payload: any) => void;
   onHospital?: (payload: any) => void;
   onMedia?: (payload: any) => void;
@@ -13,6 +12,7 @@ interface RealtimeCallbacks {
 }
 
 export class RealtimeService {
+  private static instance: RealtimeService | null = null;
   private channels: RealtimeChannel[] = [];
   private callbacks: RealtimeCallbacks = {};
   private specificSubscriptions = new Map<string, RealtimeChannel>();
@@ -26,6 +26,16 @@ export class RealtimeService {
         this.unsubscribe();
       });
     }
+  }
+
+  /**
+   * Get singleton instance of RealtimeService
+   */
+  static getInstance(): RealtimeService {
+    if (!RealtimeService.instance) {
+      RealtimeService.instance = new RealtimeService();
+    }
+    return RealtimeService.instance;
   }
 
   subscribeToAll(callbacks: RealtimeCallbacks) {
@@ -91,55 +101,7 @@ export class RealtimeService {
       }
     }
 
-    // Subscribe to helpers (from users table with user_type='helper') - WITH BATCHING
-    let helperChannel: RealtimeChannel | null = null;
-    try {
-      helperChannel = supabase
-        .channel('helpers_changes')
-        .on(
-          'postgres_changes',
-          {
-            event: '*',
-            schema: 'public',
-            table: 'users',
-            filter: 'user_type=eq.helper',
-          },
-          (payload) => {
-            console.log('Helper change:', payload);
-            
-            // Batch updates
-            if (payload.eventType === 'INSERT' && payload.new) {
-              helperBatcher.insert(payload.new);
-            } else if (payload.eventType === 'UPDATE' && payload.new) {
-              const previous = helperBatcher.getState().find(h => h.id === payload.new.id);
-              helperBatcher.update(payload.new, previous);
-            } else if (payload.eventType === 'DELETE' && payload.old) {
-              helperBatcher.delete(payload.old.id);
-            }
-            
-            this.callbacks.onHelper?.(payload);
-          }
-        )
-        .subscribe((status, err) => {
-          if (err) {
-            console.error('Error subscribing to helpers:', err);
-            if (helperChannel) {
-              supabase.removeChannel(helperChannel);
-            }
-          }
-        });
-    } catch (error) {
-      console.error('Failed to subscribe to helpers:', error);
-      if (helperChannel) {
-        try {
-          supabase.removeChannel(helperChannel);
-        } catch (cleanupError) {
-          console.error('Error cleaning up helper channel:', cleanupError);
-        }
-      }
-    }
-
-    // Subscribe to responders (from users table with user_type='responder') - WITH BATCHING
+    // ✅ FIXED: Subscribe to responders table (not users table with user_type filter) - WITH BATCHING
     let responderChannel: RealtimeChannel | null = null;
     try {
       responderChannel = supabase
@@ -149,8 +111,7 @@ export class RealtimeService {
           {
             event: '*',
             schema: 'public',
-            table: 'users',
-            filter: 'user_type=eq.responder',
+            table: 'responders', // ✅ Changed from 'users' to 'responders'
           },
           (payload) => {
             console.log('Responder change:', payload);
@@ -335,7 +296,6 @@ export class RealtimeService {
     // Only add successfully created channels to the array
     this.channels = [
       sosChannel,
-      helperChannel,
       responderChannel,
       hospitalChannel,
       mediaChannel,
@@ -416,11 +376,6 @@ export class RealtimeService {
           sosEventBatcher.removeOlderThan(fiveMinutesAgo);
         }
         // @ts-ignore
-        if (typeof helperBatcher.removeOlderThan === 'function') {
-          // @ts-ignore
-          helperBatcher.removeOlderThan(fiveMinutesAgo);
-        }
-        // @ts-ignore
         if (typeof responderBatcher.removeOlderThan === 'function') {
           // @ts-ignore
           responderBatcher.removeOlderThan(fiveMinutesAgo);
@@ -484,12 +439,9 @@ export class RealtimeService {
     return channel;
   }
 
-  subscribeToHelpers(callback: (payload: any) => void) {
-    return this.subscribeSingle('helpers_changes', 'users', 'user_type=eq.helper', callback);
-  }
-
   subscribeToResponders(callback: (payload: any) => void) {
-    return this.subscribeSingle('responders_changes', 'users', 'user_type=eq.responder', callback);
+    // ✅ FIXED: Subscribe to responders table (not users table with user_type filter)
+    return this.subscribeSingle('responders_changes', 'responders', undefined, callback);
   }
 
   subscribeToHospitals(callback: (payload: any) => void) {
@@ -535,43 +487,6 @@ export class RealtimeService {
       .subscribe((status, err) => {
         if (err) {
           console.error(`❌ Error subscribing to SOS event ${sosEventId}:`, err);
-          this.specificSubscriptions.delete(key);
-          const index = this.channels.indexOf(channel);
-          if (index > -1) {
-            this.channels.splice(index, 1);
-          }
-          supabase.removeChannel(channel);
-        }
-      });
-
-    this.specificSubscriptions.set(key, channel);
-    this.channels.push(channel);
-    return channel;
-  }
-
-  // ✅ Subscribe to specific helper with duplicate prevention
-  subscribeToHelper(helperId: string, callback: (payload: any) => void) {
-    const key = `helper_${helperId}`;
-    
-    if (this.specificSubscriptions.has(key)) {
-      console.warn(`⚠️ Already subscribed to helper ${helperId}`);
-      return this.specificSubscriptions.get(key)!;
-    }
-
-    const channel = supabase
-      .channel(key)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'users',
-          filter: `id=eq.${helperId}`,
-        },
-        callback
-      )
-      .subscribe((status, err) => {
-        if (err) {
           this.specificSubscriptions.delete(key);
           const index = this.channels.indexOf(channel);
           if (index > -1) {
@@ -767,9 +682,6 @@ export class RealtimeService {
     try {
       if (typeof sosEventBatcher.clear === 'function') {
         sosEventBatcher.clear();
-      }
-      if (typeof helperBatcher.clear === 'function') {
-        helperBatcher.clear();
       }
       if (typeof responderBatcher.clear === 'function') {
         responderBatcher.clear();

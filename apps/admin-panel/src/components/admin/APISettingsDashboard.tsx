@@ -9,7 +9,7 @@
  * - Change API URL and keys
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -301,7 +301,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
   /**
    * Save configuration (create or update)
    */
-  const handleSaveConfig = () => {
+  const handleSaveConfig = useCallback(() => {
     try {
       if (!formData.name || !formData.url) {
         setError('Name and URL are required');
@@ -366,12 +366,12 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
       console.error('❌ Error saving config:', error);
       setError('Failed to save configuration');
     }
-  };
+  }, [formData, editingConfig, configs]);
 
   /**
    * Delete configuration
    */
-  const handleDeleteConfig = () => {
+  const handleDeleteConfig = useCallback(() => {
     if (!deletingConfig) return;
 
     try {
@@ -400,12 +400,12 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
       console.error('❌ Error deleting config:', error);
       setError('Failed to delete configuration');
     }
-  };
+  }, [deletingConfig, configs]);
 
   /**
    * Test API connection
    */
-  const handleTestConnection = async (config: APIConfig) => {
+  const handleTestConnection = useCallback(async (config: APIConfig) => {
     try {
       setTestResults(prev => ({
         ...prev,
@@ -454,12 +454,12 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
         [config.id]: { success: false, message: error.message || 'Connection failed' },
       }));
     }
-  };
+  }, []);
 
   /**
    * Set active configuration
    */
-  const handleSetActive = (config: APIConfig) => {
+  const handleSetActive = useCallback((config: APIConfig) => {
     const newConfigs = configs.map(c => ({
       ...c,
       isActive: c.id === config.id,
@@ -468,16 +468,16 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
     updateOrchestratorConfig(config);
     setSuccess('Active configuration updated');
     setTimeout(() => setSuccess(null), 3000);
-  };
+  }, [configs]);
 
   /**
    * Copy API key to clipboard
    */
-  const handleCopyApiKey = (apiKey: string) => {
+  const handleCopyApiKey = useCallback((apiKey: string) => {
     navigator.clipboard.writeText(apiKey);
     setSuccess('API key copied to clipboard');
     setTimeout(() => setSuccess(null), 2000);
-  };
+  }, []);
 
   /**
    * Toggle API key visibility
@@ -492,7 +492,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
   /**
    * Handle Map API Key save
    */
-  const handleSaveMapApiKey = () => {
+  const handleSaveMapApiKey = useCallback(() => {
     if (!editingMapKey.trim()) {
       setError('Map API key is required');
       return;
@@ -500,26 +500,26 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
     saveMapApiKey(editingMapKey, editingMapProvider);
     setIsEditingMapKey(false);
     setEditingMapKey('');
-  };
+  }, [editingMapKey, editingMapProvider]);
 
   /**
    * Handle start editing map key
    */
-  const handleStartEditMapKey = () => {
+  const handleStartEditMapKey = useCallback(() => {
     setEditingMapKey(mapApiKey);
     setEditingMapProvider(mapApiKeyProvider);
     setIsEditingMapKey(true);
-  };
+  }, [mapApiKey, mapApiKeyProvider]);
 
   /**
    * Handle cancel editing map key
    */
-  const handleCancelEditMapKey = () => {
+  const handleCancelEditMapKey = useCallback(() => {
     setIsEditingMapKey(false);
     setShowMapApiKey(false);
     setEditingMapKey('');
     setEditingMapProvider(mapApiKeyProvider);
-  };
+  }, [mapApiKeyProvider]);
 
   if (isLoading) {
     return (
@@ -601,7 +601,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
                 <Label className="text-gray-300">Map Provider</Label>
                 <select
                   value={editingMapProvider}
-                  onChange={(e) => setEditingMapProvider(e.target.value)}
+                  onChange={handleMapProviderChange}
                   className="w-full mt-1 px-3 py-2 bg-gray-800 border border-gray-600 rounded-md text-white text-sm focus:outline-none focus:ring-2 focus:ring-purple-500"
                 >
                   <option value="Google Maps">Google Maps</option>
@@ -617,14 +617,14 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
                   <Input
                     type={showMapApiKey ? 'text' : 'password'}
                     value={editingMapKey}
-                    onChange={(e) => setEditingMapKey(e.target.value)}
+                    onChange={handleMapKeyChange}
                     placeholder="Enter map API key"
                     className="bg-gray-800 text-gray-300 text-sm border-gray-600 font-mono"
                   />
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => setShowMapApiKey(!showMapApiKey)}
+                    onClick={handleToggleMapApiKeyClick}
                     className="h-8 w-8 p-0"
                   >
                     {showMapApiKey ? (
@@ -637,11 +637,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={() => {
-                        navigator.clipboard.writeText(editingMapKey);
-                        setSuccess('Map API key copied to clipboard');
-                        setTimeout(() => setSuccess(null), 2000);
-                      }}
+                      onClick={handleCopyEditingMapKey}
                       className="h-8 w-8 p-0"
                     >
                       <Copy className="w-4 h-4" />
@@ -693,7 +689,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => setShowMapApiKey(!showMapApiKey)}
+                        onClick={handleToggleMapApiKeyClick}
                         className="h-8 w-8 p-0"
                       >
                         {showMapApiKey ? (
@@ -705,11 +701,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => {
-                          navigator.clipboard.writeText(mapApiKey);
-                          setSuccess('Map API key copied to clipboard');
-                          setTimeout(() => setSuccess(null), 2000);
-                        }}
+                        onClick={handleCopyCurrentMapKey}
                         className="h-8 w-8 p-0"
                       >
                         <Copy className="w-4 h-4" />
@@ -916,7 +908,11 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => toggleApiKeyVisibility(config.id)}
+                    data-config-id={config.id}
+                    onClick={(e) => {
+                      const configId = (e.currentTarget as HTMLElement).dataset.configId;
+                      if (configId) toggleApiKeyVisibility(configId);
+                    }}
                     className="h-8 w-8 p-0"
                   >
                     {showApiKey[config.id] ? (
@@ -928,7 +924,11 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => handleCopyApiKey(config.apiKey)}
+                    data-api-key={config.apiKey}
+                    onClick={(e) => {
+                      const apiKey = (e.currentTarget as HTMLElement).dataset.apiKey;
+                      if (apiKey) handleCopyApiKey(apiKey);
+                    }}
                     className="h-8 w-8 p-0"
                   >
                     <Copy className="w-4 h-4" />
@@ -960,7 +960,12 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => handleSetActive(config)}
+                    data-config-id={config.id}
+                    onClick={(e) => {
+                      const configId = (e.currentTarget as HTMLElement).dataset.configId;
+                      const config = configs.find(c => c.id === configId);
+                      if (config) handleSetActive(config);
+                    }}
                     className="flex-1 text-xs border-cyan-400 text-cyan-300 hover:bg-cyan-500/20"
                   >
                     Set Active
@@ -969,7 +974,12 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => handleTestConnection(config)}
+                  data-config-id={config.id}
+                  onClick={(e) => {
+                    const configId = (e.currentTarget as HTMLElement).dataset.configId;
+                    const config = configs.find(c => c.id === configId);
+                    if (config) handleTestConnection(config);
+                  }}
                   className="flex-1 text-xs border-blue-400 text-blue-300 hover:bg-blue-500/20"
                 >
                   <RefreshCw className="w-3 h-3 mr-1" />
@@ -978,7 +988,12 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => handleEditConfig(config)}
+                  data-config-id={config.id}
+                  onClick={(e) => {
+                    const configId = (e.currentTarget as HTMLElement).dataset.configId;
+                    const config = configs.find(c => c.id === configId);
+                    if (config) handleEditConfig(config);
+                  }}
                   className="text-xs border-yellow-400 text-yellow-300 hover:bg-yellow-500/20"
                 >
                   <Edit className="w-3 h-3" />
@@ -986,7 +1001,12 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => handleDeleteClick(config)}
+                  data-config-id={config.id}
+                  onClick={(e) => {
+                    const configId = (e.currentTarget as HTMLElement).dataset.configId;
+                    const config = configs.find(c => c.id === configId);
+                    if (config) handleDeleteClick(config);
+                  }}
                   className="text-xs border-red-400 text-red-300 hover:bg-red-500/20"
                   disabled={configs.length === 1}
                 >
@@ -1021,7 +1041,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
               <Label className="text-gray-300">Name *</Label>
               <Input
                 value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                onChange={handleFormNameChange}
                 placeholder="Configuration name"
                 className="bg-gray-800 border-gray-600 text-white mt-1"
               />
@@ -1030,7 +1050,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
               <Label className="text-gray-300">URL *</Label>
               <Input
                 value={formData.url}
-                onChange={(e) => setFormData({ ...formData, url: e.target.value })}
+                onChange={handleFormUrlChange}
                 placeholder="https://your-orchestrator-url.com"
                 className="bg-gray-800 border-gray-600 text-white mt-1"
               />
@@ -1040,7 +1060,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
               <Input
                 type="password"
                 value={formData.apiKey}
-                onChange={(e) => setFormData({ ...formData, apiKey: e.target.value })}
+                onChange={handleFormApiKeyChange}
                 placeholder="Enter API key"
                 className="bg-gray-800 border-gray-600 text-white mt-1 font-mono"
               />
@@ -1049,7 +1069,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
               <Label className="text-gray-300">Description</Label>
               <Input
                 value={formData.description}
-                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                onChange={handleFormDescriptionChange}
                 placeholder="Optional description"
                 className="bg-gray-800 border-gray-600 text-white mt-1"
               />
@@ -1059,7 +1079,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
                 type="checkbox"
                 id="isActive"
                 checked={formData.isActive}
-                onChange={(e) => setFormData({ ...formData, isActive: e.target.checked })}
+                onChange={handleFormIsActiveChange}
                 className="w-4 h-4"
               />
               <Label htmlFor="isActive" className="text-gray-300 cursor-pointer">
@@ -1070,7 +1090,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
           <DialogFooter>
             <Button
               variant="outline"
-              onClick={() => setIsDialogOpen(false)}
+              onClick={handleCloseDialog}
               className="border-gray-600 text-gray-300"
             >
               Cancel

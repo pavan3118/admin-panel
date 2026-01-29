@@ -1,15 +1,12 @@
 import { supabase } from '../supabase';
 import { 
   SOSEvent, 
-  Helper, 
   Responder, 
   Hospital, 
   Location,
   SOSEventFilters,
-  HelperFilters,
   ResponderFilters,
   SOSEventStats,
-  HelperStats,
   ResponderStats,
   EmergencyContact
 } from '@/types/sos';
@@ -286,166 +283,73 @@ export class APIService {
     }
   }
 
-  // Helpers
-  static async getHelpers(filters?: HelperFilters): Promise<{ helpers: Helper[]; error: any }> {
-    try {
-      let query = supabase
-        .from('users')
-        .select('*')
-        .eq('user_type', 'helper')
-        .order('created_at', { ascending: false });
-
-      if (filters?.status?.length) {
-        query = query.in('status', filters.status);
-      }
-
-      if (filters?.emergency_types?.length) {
-        query = query.overlaps('emergency_types', filters.emergency_types);
-      }
-
-      if (filters?.verified !== undefined) {
-        query = query.eq('is_verified', filters.verified);
-      }
-
-      if (filters?.search) {
-        query = query.or(`name.ilike.%${filters.search}%,phone.ilike.%${filters.search}%`);
-      }
-
-      const { data: helpers, error } = await query;
-
-      if (error) {
-        // Suppress 404 errors for missing tables (table doesn't exist)
-        if (error.code === '42P01' || error.message?.includes('does not exist') || error.message?.includes('404')) {
-          // Table doesn't exist, return empty array silently
-          return { helpers: [], error: null };
-        }
-        // For other errors, log but still return empty array
-        console.warn('Error fetching helpers:', error);
-        return { helpers: [], error };
-      }
-
-      return { helpers: helpers || [], error: null };
-    } catch (error) {
-      // Suppress errors for missing tables
-      return { helpers: [], error: null };
-    }
-  }
-
-  static async getHelper(id: string): Promise<{ helper: Helper | null; error: any }> {
-    try {
-      const { data: helper, error } = await supabase
-        .from('users')
-        .select('*')
-        .eq('id', id)
-        .eq('user_type', 'helper')
-        .single();
-
-      if (error) throw error;
-
-      return { helper, error: null };
-    } catch (error) {
-      return { helper: null, error };
-    }
-  }
-
-  static async updateHelper(id: string, updates: Partial<Helper>): Promise<{ helper: Helper | null; error: any }> {
-    try {
-      const { data: helper, error } = await supabase
-        .from('users')
-        .update(updates)
-        .eq('id', id)
-        .eq('user_type', 'helper')
-        .select()
-        .single();
-
-      if (error) throw error;
-
-      return { helper, error: null };
-    } catch (error) {
-      return { helper: null, error };
-    }
-  }
-
-  static async getHelperStats(): Promise<{ stats: HelperStats; error: any }> {
-    try {
-      const { data: helpers, error } = await supabase
-        .from('users')
-        .select('*')
-        .eq('user_type', 'helper');
-
-      if (error) {
-        // Suppress 404 errors for missing tables
-        if (error.code === '42P01' || error.message?.includes('does not exist') || error.message?.includes('404')) {
-          return { 
-            stats: {
-              total: 0,
-              available: 0,
-              busy: 0,
-              offline: 0,
-              verified: 0,
-              avgRating: 0,
-              totalHelps: 0,
-            }, 
-            error: null 
-          };
-        }
-        throw error;
-      }
-
-      const stats: HelperStats = {
-        total: helpers?.length || 0,
-        available: helpers?.filter(h => h.status === 'available').length || 0,
-        busy: helpers?.filter(h => h.status === 'busy').length || 0,
-        offline: helpers?.filter(h => h.status === 'offline').length || 0,
-        verified: helpers?.filter(h => h.is_verified).length || 0,
-        avgRating: helpers?.reduce((sum, h) => sum + h.rating, 0) / (helpers?.length || 1),
-        totalHelps: helpers?.reduce((sum, h) => sum + h.total_helps, 0) || 0,
-      };
-
-      return { stats, error: null };
-    } catch (error) {
-      return { 
-        stats: {
-          total: 0,
-          available: 0,
-          busy: 0,
-          offline: 0,
-          verified: 0,
-          avgRating: 0,
-          totalHelps: 0,
-        }, 
-        error: null 
-      };
-    }
-  }
-
   // Responders
   static async getResponders(filters?: ResponderFilters): Promise<{ responders: Responder[]; error: any }> {
     try {
+      // ✅ FIXED: Use responders table joined with users table (not users table with user_type filter)
       let query = supabase
-        .from('users')
-        .select('*')
-        .eq('user_type', 'responder')
+        .from('responders')
+        .select(`
+          id,
+          user_id,
+          organization_name,
+          badge_number,
+          vehicle_type,
+          is_available,
+          is_on_duty,
+          verification_status,
+          rating,
+          total_responses,
+          created_at,
+          updated_at,
+          users:user_id (
+            id,
+            name,
+            phone,
+            phone_number,
+            email,
+            full_name,
+            first_name,
+            last_name,
+            avatar_url,
+            is_verified,
+            is_active,
+            status,
+            emergency_types,
+            organization
+          )
+        `)
         .order('created_at', { ascending: false });
 
+      // Apply filters
       if (filters?.status?.length) {
-        query = query.in('status', filters.status);
+        // Filter by verification_status or is_available based on status
+        // Map status to responder fields
+        const statusMap: Record<string, any> = {
+          'available': { is_available: true },
+          'busy': { is_available: false },
+          'verified': { verification_status: 'verified' },
+        };
+        // Apply first matching status filter
+        const firstStatus = filters.status[0];
+        if (statusMap[firstStatus]) {
+          Object.entries(statusMap[firstStatus]).forEach(([key, value]) => {
+            query = query.eq(key, value);
+          });
+        }
       }
 
       if (filters?.emergency_types?.length) {
-        query = query.overlaps('emergency_types', filters.emergency_types);
+        // Note: emergency_types might be in users table, but we'll filter after fetch
+        // This is a limitation - emergency_types might not be in responders table
       }
 
       if (filters?.organization) {
-        query = query.eq('organization', filters.organization);
+        query = query.eq('organization_name', filters.organization);
       }
 
       if (filters?.verified !== undefined) {
-        query = query.eq('is_verified', filters.verified);
-      }
-
-      if (filters?.search) {
-        query = query.or(`name.ilike.%${filters.search}%,phone.ilike.%${filters.search}%,organization.ilike.%${filters.search}%`);
+        query = query.eq('verification_status', filters.verified ? 'verified' : 'pending');
       }
 
       const { data: responders, error } = await query;
@@ -461,7 +365,57 @@ export class APIService {
         return { responders: [], error };
       }
 
-      return { responders: responders || [], error: null };
+      // Map to Responder format with user data
+      const mappedResponders: Responder[] = (responders || []).map((r: any) => {
+        const user = Array.isArray(r.users) ? r.users[0] : r.users;
+        return {
+          id: r.id,
+          user_id: r.user_id,
+          name: user?.name || user?.full_name || r.organization_name || 'Unknown',
+          phone: user?.phone || user?.phone_number || '',
+          organization: r.organization_name || user?.organization || '',
+          organization_name: r.organization_name || '',
+          badge_number: r.badge_number || '',
+          vehicle_type: r.vehicle_type,
+          latitude: 0, // Location not included in this query
+          longitude: 0,
+          status: r.is_available ? 'available' : (r.is_on_duty ? 'busy' : 'offline'),
+          emergency_types: user?.emergency_types || [],
+          is_verified: r.verification_status === 'verified',
+          is_available: r.is_available ?? false,
+          is_on_duty: r.is_on_duty ?? false,
+          verification_status: r.verification_status || 'pending',
+          rating: r.rating || null,
+          total_responses: r.total_responses || 0,
+          created_at: r.created_at,
+          updated_at: r.updated_at,
+          user: user?.email || user?.avatar_url ? {
+            email: user.email || '',
+            avatar_url: user.avatar_url || null,
+          } : undefined,
+        };
+      });
+
+      // Apply search filter if provided
+      let filteredResponders = mappedResponders;
+      if (filters?.search) {
+        const searchLower = filters.search.toLowerCase();
+        filteredResponders = mappedResponders.filter(r => 
+          r.name?.toLowerCase().includes(searchLower) ||
+          r.phone?.toLowerCase().includes(searchLower) ||
+          r.organization?.toLowerCase().includes(searchLower) ||
+          r.organization_name?.toLowerCase().includes(searchLower)
+        );
+      }
+
+      // Apply emergency_types filter if provided
+      if (filters?.emergency_types?.length) {
+        filteredResponders = filteredResponders.filter(r => 
+          r.emergency_types?.some(et => filters.emergency_types!.includes(et))
+        );
+      }
+
+      return { responders: filteredResponders, error: null };
     } catch (error) {
       // Suppress errors for missing tables
       return { responders: [], error: null };
@@ -470,10 +424,22 @@ export class APIService {
 
   static async getResponderStats(): Promise<{ stats: ResponderStats; error: any }> {
     try {
+      // ✅ FIXED: Use responders table joined with users table
       const { data: responders, error } = await supabase
-        .from('users')
-        .select('*')
-        .eq('user_type', 'responder');
+        .from('responders')
+        .select(`
+          id,
+          user_id,
+          organization_name,
+          is_available,
+          is_on_duty,
+          verification_status,
+          users:user_id (
+            id,
+            organization,
+            status
+          )
+        `);
 
       if (error) {
         // Suppress 404 errors for missing tables
@@ -494,16 +460,17 @@ export class APIService {
       }
 
       const byOrganization: Record<string, number> = {};
-      responders?.forEach(r => {
-        byOrganization[r.organization] = (byOrganization[r.organization] || 0) + 1;
+      responders?.forEach((r: any) => {
+        const orgName = r.organization_name || (Array.isArray(r.users) ? r.users[0]?.organization : r.users?.organization) || 'Unknown';
+        byOrganization[orgName] = (byOrganization[orgName] || 0) + 1;
       });
 
       const stats: ResponderStats = {
         total: responders?.length || 0,
-        available: responders?.filter(r => r.status === 'available').length || 0,
-        busy: responders?.filter(r => r.status === 'busy').length || 0,
-        offline: responders?.filter(r => r.status === 'offline').length || 0,
-        verified: responders?.filter(r => r.is_verified).length || 0,
+        available: responders?.filter((r: any) => r.is_available === true).length || 0,
+        busy: responders?.filter((r: any) => r.is_available === false && r.is_on_duty === true).length || 0,
+        offline: responders?.filter((r: any) => r.is_on_duty === false).length || 0,
+        verified: responders?.filter((r: any) => r.verification_status === 'verified').length || 0,
         byOrganization,
       };
 

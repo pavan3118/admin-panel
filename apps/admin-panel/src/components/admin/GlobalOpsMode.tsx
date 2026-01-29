@@ -46,7 +46,7 @@ interface RegionMetrics {
   activeAlerts: number;
   queueSize: number;
   status: 'healthy' | 'warning' | 'critical';
-  lastSync: Date;
+  lastSync: number; // Store as timestamp (number) instead of Date object
 }
 
 interface PriorityQueue {
@@ -111,7 +111,7 @@ export const GlobalOpsMode: React.FC = () => {
           activeAlerts: Math.floor(Math.random() * 50) + 10,
           queueSize: Math.floor(Math.random() * 200) + 20,
           status: Math.random() > 0.8 ? 'warning' : Math.random() > 0.95 ? 'critical' : 'healthy',
-          lastSync: new Date()
+          lastSync: Date.now() // Use timestamp instead of Date object
         }))
       }));
 
@@ -137,11 +137,11 @@ export const GlobalOpsMode: React.FC = () => {
   // Initialize regions
   useEffect(() => {
     const regions = [
-      { id: 'us-east', name: 'US East', activeUsers: 1200, activeAlerts: 45, queueSize: 150, status: 'healthy' as const, lastSync: new Date() },
-      { id: 'us-west', name: 'US West', activeUsers: 800, activeAlerts: 30, queueSize: 100, status: 'healthy' as const, lastSync: new Date() },
-      { id: 'eu-west', name: 'Europe West', activeUsers: 600, activeAlerts: 25, queueSize: 80, status: 'warning' as const, lastSync: new Date() },
-      { id: 'asia-east', name: 'Asia East', activeUsers: 400, activeAlerts: 20, queueSize: 60, status: 'healthy' as const, lastSync: new Date() },
-      { id: 'sa-east', name: 'South America', activeUsers: 300, activeAlerts: 15, queueSize: 40, status: 'critical' as const, lastSync: new Date() }
+      { id: 'us-east', name: 'US East', activeUsers: 1200, activeAlerts: 45, queueSize: 150, status: 'healthy' as const, lastSync: Date.now() },
+      { id: 'us-west', name: 'US West', activeUsers: 800, activeAlerts: 30, queueSize: 100, status: 'healthy' as const, lastSync: Date.now() },
+      { id: 'eu-west', name: 'Europe West', activeUsers: 600, activeAlerts: 25, queueSize: 80, status: 'warning' as const, lastSync: Date.now() },
+      { id: 'asia-east', name: 'Asia East', activeUsers: 400, activeAlerts: 20, queueSize: 60, status: 'healthy' as const, lastSync: Date.now() },
+      { id: 'sa-east', name: 'South America', activeUsers: 300, activeAlerts: 15, queueSize: 40, status: 'critical' as const, lastSync: Date.now() }
     ];
 
     setMetrics(prev => ({ ...prev, regions }));

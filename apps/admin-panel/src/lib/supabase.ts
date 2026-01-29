@@ -531,8 +531,7 @@ export type Updates<T extends keyof Database['public']['Tables']> = Database['pu
 // Type aliases for convenience
 export type User = Tables<'users'>;
 export type SOSEvent = Tables<'sos_alerts'>;
-// Helper and Responder are now User types with specific user_type values
-export type Helper = User & { user_type: 'helper' };
+// Responder is now User type with specific user_type value
 export type Responder = User & { user_type: 'responder' };
 export type SOSMedia = Tables<'sos_media'>;
 export type EmergencyContact = Tables<'emergency_contacts'>;
@@ -609,19 +608,6 @@ export interface SOSEvent {
   device_info: any | null;
   app_version: string | null;
   created_at: string;
-}
-
-export interface Helper {
-  id: string;
-  user_id: string;
-  name: string;
-  phone: string;
-  latitude: number;
-  longitude: number;
-  status: 'available' | 'busy' | 'offline';
-  emergency_types: string[];
-  created_at?: string;
-  updated_at?: string;
 }
 
 export interface Responder {
@@ -823,9 +809,8 @@ export const sosEventService = {
   },
 
   // Update SOS event status
-  async updateSOSEventStatus(id: string, status: SOSEvent['status'], assigned_helper_id?: string): Promise<SOSEvent> {
+  async updateSOSEventStatus(id: string, status: SOSEvent['status']): Promise<SOSEvent> {
     const updateData: any = { status, updated_at: new Date().toISOString() };
-    if (assigned_helper_id) updateData.assigned_helper_id = assigned_helper_id;
     if (status === 'resolved') updateData.resolved_at = new Date().toISOString();
 
     const { data, error } = await supabase
@@ -852,80 +837,38 @@ export const sosEventService = {
   }
 };
 
-// Helpers service
-export const helperService = {
-  // Fetch all helpers
-  async getHelpers(): Promise<Helper[]> {
-    const { data, error } = await supabase
-      .from('users')
-      .select('*')
-      .eq('user_type', 'helper')
-      .order('created_at', { ascending: false });
-    
-    if (error) {
-      console.error('Error fetching helpers:', error);
-      throw error;
-    }
-    
-    return data || [];
-  },
-
-  // Fetch available helpers
-  async getAvailableHelpers(): Promise<Helper[]> {
-    const { data, error } = await supabase
-      .from('users')
-      .select('*')
-      .eq('user_type', 'helper')
-      .eq('status', 'available')
-      .order('created_at', { ascending: false });
-    
-    if (error) {
-      console.error('Error fetching available helpers:', error);
-      throw error;
-    }
-    
-    return data || [];
-  },
-
-  // Update helper location
-  async updateHelperLocation(id: string, latitude: number, longitude: number): Promise<Helper> {
-    const { data, error } = await supabase
-      .from('users')
-      .update({ 
-        latitude, 
-        longitude, 
-        updated_at: new Date().toISOString() 
-      })
-      .eq('id', id)
-      .eq('user_type', 'helper')
-      .select()
-      .single();
-    
-    if (error) {
-      console.error('Error updating helper location:', error);
-      throw error;
-    }
-    
-    return data;
-  },
-
-  // Subscribe to helper changes
-  subscribeToHelpers(callback: (payload: any) => void) {
-    return supabase
-      .channel('helpers')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'users', filter: 'user_type=eq.helper' }, callback)
-      .subscribe();
-  }
-};
-
 // Responders service
+// ✅ FIXED: Updated to use responders table joined with users table
 export const responderService = {
   // Fetch all responders
   async getResponders(): Promise<Responder[]> {
     const { data, error } = await supabase
-      .from('users')
-      .select('*')
-      .eq('user_type', 'responder')
+      .from('responders')
+      .select(`
+        id,
+        user_id,
+        organization_name,
+        badge_number,
+        vehicle_type,
+        is_available,
+        is_on_duty,
+        verification_status,
+        rating,
+        total_responses,
+        created_at,
+        updated_at,
+        users:user_id (
+          id,
+          name,
+          phone,
+          phone_number,
+          email,
+          full_name,
+          avatar_url,
+          is_verified,
+          is_active
+        )
+      `)
       .order('created_at', { ascending: false });
     
     if (error) {
@@ -933,16 +876,68 @@ export const responderService = {
       throw error;
     }
     
-    return data || [];
+    // Map to Responder format
+    return (data || []).map((r: any) => {
+      const user = Array.isArray(r.users) ? r.users[0] : r.users;
+      return {
+        id: r.id,
+        user_id: r.user_id,
+        name: user?.name || user?.full_name || r.organization_name || 'Unknown',
+        phone: user?.phone || user?.phone_number || '',
+        organization: r.organization_name || '',
+        organization_name: r.organization_name || '',
+        badge_number: r.badge_number || '',
+        vehicle_type: r.vehicle_type,
+        latitude: 0,
+        longitude: 0,
+        status: r.is_available ? 'available' : (r.is_on_duty ? 'busy' : 'offline'),
+        is_verified: r.verification_status === 'verified',
+        is_available: r.is_available ?? false,
+        is_on_duty: r.is_on_duty ?? false,
+        verification_status: r.verification_status || 'pending',
+        rating: r.rating || null,
+        total_responses: r.total_responses || 0,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+        user: user?.email || user?.avatar_url ? {
+          email: user.email || '',
+          avatar_url: user.avatar_url || null,
+        } : undefined,
+      } as Responder;
+    });
   },
 
   // Fetch available responders
   async getAvailableResponders(): Promise<Responder[]> {
     const { data, error } = await supabase
-      .from('users')
-      .select('*')
-      .eq('user_type', 'responder')
-      .eq('status', 'available')
+      .from('responders')
+      .select(`
+        id,
+        user_id,
+        organization_name,
+        badge_number,
+        vehicle_type,
+        is_available,
+        is_on_duty,
+        verification_status,
+        rating,
+        total_responses,
+        created_at,
+        updated_at,
+        users:user_id (
+          id,
+          name,
+          phone,
+          phone_number,
+          email,
+          full_name,
+          avatar_url,
+          is_verified,
+          is_active
+        )
+      `)
+      .eq('is_available', true)
+      .eq('verification_status', 'verified')
       .order('created_at', { ascending: false });
     
     if (error) {
@@ -950,14 +945,43 @@ export const responderService = {
       throw error;
     }
     
-    return data || [];
+    // Map to Responder format
+    return (data || []).map((r: any) => {
+      const user = Array.isArray(r.users) ? r.users[0] : r.users;
+      return {
+        id: r.id,
+        user_id: r.user_id,
+        name: user?.name || user?.full_name || r.organization_name || 'Unknown',
+        phone: user?.phone || user?.phone_number || '',
+        organization: r.organization_name || '',
+        organization_name: r.organization_name || '',
+        badge_number: r.badge_number || '',
+        vehicle_type: r.vehicle_type,
+        latitude: 0,
+        longitude: 0,
+        status: 'available' as const,
+        is_verified: true,
+        is_available: true,
+        is_on_duty: r.is_on_duty ?? false,
+        verification_status: 'verified' as const,
+        rating: r.rating || null,
+        total_responses: r.total_responses || 0,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+        user: user?.email || user?.avatar_url ? {
+          email: user.email || '',
+          avatar_url: user.avatar_url || null,
+        } : undefined,
+      } as Responder;
+    });
   },
 
   // Subscribe to responder changes
+  // ✅ FIXED: Subscribe to responders table (not users table with user_type filter)
   subscribeToResponders(callback: (payload: any) => void) {
     return supabase
       .channel('responders')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'users', filter: 'user_type=eq.responder' }, callback)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'responders' }, callback)
       .subscribe();
   }
 };

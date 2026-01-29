@@ -14,10 +14,18 @@ export default {
 			center: true,
 			padding: '2rem',
 			screens: {
-				'2xl': '1400px'
+				'2xl': '1400px',
+				'3xl': '1920px',
+				'4k': '2560px',
+				'4k-uhd': '3840px'
 			}
 		},
 		extend: {
+			screens: {
+				'3xl': '1920px',
+				'4k': '2560px',
+				'4k-uhd': '3840px'
+			},
 			fontFamily: {
 				mono: ['Share Tech Mono', 'Fira Mono', 'monospace'],
 				sans: ['Inter', 'system-ui', 'sans-serif'],

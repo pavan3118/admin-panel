@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -88,6 +88,10 @@ export default function WebRTCPlayerDashboard({
   // Refs to prevent stale closures
   const selectedStreamRef = useRef<StreamChannel | null>(null);
   const streamsRef = useRef<StreamChannel[]>([]);
+  const handleRefreshRef = useRef<() => Promise<void>>();
+  const hasAutoSelectedRef = useRef(false);
+  const lastPolledStreamCountRef = useRef(0);
+  const pollingIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
   // Update refs when state changes
   useEffect(() => {
@@ -254,7 +258,7 @@ export default function WebRTCPlayerDashboard({
     loadRealData();
   }, [loadRealData]);
 
-  // Refresh function
+  // ✅ OPTIMIZED: Stable refresh callback with ref
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     try {
@@ -266,25 +270,39 @@ export default function WebRTCPlayerDashboard({
     }
   }, [loadRealData]);
 
-  // 🔥 AUTO-SELECT: Automatically select first live stream when available
+  // Update ref when callback changes
   useEffect(() => {
-    if (streams.length > 0 && !selectedStream) {
+    handleRefreshRef.current = handleRefresh;
+  }, [handleRefresh]);
+
+  // ✅ OPTIMIZED: Auto-select with ref to prevent re-running
+  useEffect(() => {
+    if (streams.length > 0 && !selectedStream && !hasAutoSelectedRef.current) {
       const liveStreams = streams.filter(s => s.status === 'live');
       if (liveStreams.length > 0) {
         console.log('📹 Auto-selecting first live stream:', liveStreams[0].id);
         setSelectedStream(liveStreams[0]);
+        hasAutoSelectedRef.current = true; // Mark as done
       } else {
-        // 🔥 FALLBACK: If no streams marked as live, check for MediaSoup streams
+        // FALLBACK: If no streams marked as live, check for MediaSoup streams
         const mediaSoupStreams = streams.filter(s => s.mediaSoupRoomId);
         if (mediaSoupStreams.length > 0) {
           console.log('📹 Found MediaSoup streams but not marked as live, selecting first one:', mediaSoupStreams[0].id);
           setSelectedStream(mediaSoupStreams[0]);
+          hasAutoSelectedRef.current = true; // Mark as done
         } else {
           console.log('ℹ️ Streams available but none are live yet');
         }
       }
     }
   }, [streams, selectedStream]);
+
+  // Reset flag when streams become empty
+  useEffect(() => {
+    if (streams.length === 0) {
+      hasAutoSelectedRef.current = false;
+    }
+  }, [streams.length]);
 
   // 🔍 DEBUG: Monitor component state
   useEffect(() => {
@@ -297,7 +315,7 @@ export default function WebRTCPlayerDashboard({
     });
   }, [streams, selectedStream]);
 
-  // Continuous monitoring: Real-time subscriptions
+  // ✅ OPTIMIZED: Real-time subscriptions with stable dependencies
   useEffect(() => {
     console.log('🔄 Setting up real-time monitoring...');
     
@@ -315,7 +333,7 @@ export default function WebRTCPlayerDashboard({
           console.log(`🚨 New SOS trigger detected: ${payload.new.id}`);
           // Wait for orchestrator to create session
           setTimeout(() => {
-            handleRefresh();
+            handleRefreshRef.current?.(); // Use ref instead
           }, 2000);
         }
       )
@@ -326,25 +344,29 @@ export default function WebRTCPlayerDashboard({
       if (payload.eventType === 'INSERT' && payload.new) {
         const newSession = payload.new;
         console.log(`🎥 New MediaSoup session: SOS ${newSession.sos_id}, Room ID: ${newSession.room_id}`);
-        await handleRefresh();
+        await handleRefreshRef.current?.(); // Use ref instead
         
-        // ❌ REMOVED AUTO-SELECT: DO NOT auto-join new streams
+        // REMOVED AUTO-SELECT: DO NOT auto-join new streams
         // User must explicitly select a stream to join
         // This prevents zombie connections and auto-joins
       }
     });
 
+    // ✅ OPTIMIZED: Clear existing interval if any
+    if (pollingIntervalRef.current) {
+      clearInterval(pollingIntervalRef.current);
+    }
+
     // 3. Adaptive periodic polling (45 seconds normally for efficiency)
-    let lastPolledStreamCount = 0;
-    const pollingInterval = setInterval(async () => {
+    pollingIntervalRef.current = setInterval(async () => {
       try {
         const activeStreams = await orchestratorAPI.getActiveSOSStreams();
         const currentStreamCount = activeStreams.length;
         
-        if (currentStreamCount !== lastPolledStreamCount) {
-          console.log(`🔄 Stream count changed: ${lastPolledStreamCount} → ${currentStreamCount}`);
-          lastPolledStreamCount = currentStreamCount;
-          await handleRefresh();
+        if (currentStreamCount !== lastPolledStreamCountRef.current) {
+          console.log(`🔄 Stream count changed: ${lastPolledStreamCountRef.current} → ${currentStreamCount}`);
+          lastPolledStreamCountRef.current = currentStreamCount;
+          await handleRefreshRef.current?.(); // Use ref instead
         }
       } catch (error) {
         console.warn('⚠️ Error during polling:', error);
@@ -358,11 +380,12 @@ export default function WebRTCPlayerDashboard({
       if (sessionsSubscription) {
         sessionsSubscription.unsubscribe();
       }
-      if (pollingInterval) {
-        clearInterval(pollingInterval);
+      if (pollingIntervalRef.current) {
+        clearInterval(pollingIntervalRef.current);
+        pollingIntervalRef.current = null;
       }
     };
-  }, [handleRefresh]);
+  }, []); // ✅ Empty dependencies - stable
 
   // Fetch past triggers
   const fetchPastTriggersWithMedia = async () => {
@@ -434,14 +457,25 @@ export default function WebRTCPlayerDashboard({
     setShowPastTriggers(!showPastTriggers);
   };
 
-  const getAllStreams = () => {
+  // ✅ OPTIMIZED: Memoize getAllStreams result
+  const allStreams = useMemo(() => {
     return showPastTriggers ? [...streams, ...pastStreams] : streams;
-  };
+  }, [streams, pastStreams, showPastTriggers]);
 
-  const handleStreamSelect = (stream: StreamChannel) => {
-    setSelectedStream(stream);
-    console.log('📹 Selected stream:', stream);
-  };
+  const liveStreamsCount = useMemo(() => 
+    allStreams.filter(s => s.status === 'live').length,
+    [allStreams]
+  );
+
+  // ✅ OPTIMIZED: Stable callback for stream selection
+  const handleStreamClick = useCallback((e: React.MouseEvent<HTMLElement>) => {
+    const streamId = (e.currentTarget as HTMLElement).dataset.streamId;
+    const stream = allStreams.find(s => s.id === streamId);
+    if (stream) {
+      setSelectedStream(stream);
+      console.log('📹 Selected stream:', stream);
+    }
+  }, [allStreams]);
 
   const getPriorityColor = (priority: string) => {
     switch (priority) {
@@ -524,14 +558,14 @@ export default function WebRTCPlayerDashboard({
               <Activity className="h-4 w-4 text-blue-400" />
               <div>
                 <p className="text-xs text-gray-400">Active Streams</p>
-                <p className="text-lg font-bold text-blue-400">{getAllStreams().filter(s => s.status === 'live').length}</p>
+                <p className="text-lg font-bold text-blue-400">{liveStreamsCount}</p>
               </div>
             </div>
             <div className="flex items-center gap-2">
               <CheckCircle className="h-4 w-4 text-green-400" />
               <div>
                 <p className="text-xs text-gray-400">Total Streams</p>
-                <p className="text-lg font-bold text-green-400">{getAllStreams().length}</p>
+                <p className="text-lg font-bold text-green-400">{allStreams.length}</p>
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -618,25 +652,26 @@ export default function WebRTCPlayerDashboard({
                 <CardHeader>
                   <CardTitle className="text-cyan-300">Available Streams</CardTitle>
                   <CardDescription className="text-xs text-gray-400">
-                    {getAllStreams().filter(s => s.status === 'live').length} live • {getAllStreams().length} total
+                    {liveStreamsCount} live • {allStreams.length} total
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3 max-h-[600px] overflow-y-auto">
-                  {getAllStreams().length === 0 ? (
+                  {allStreams.length === 0 ? (
                     <div className="text-center py-8 text-gray-400">
                       <Monitor className="h-12 w-12 mx-auto mb-4 text-gray-500" />
                       <p>No streams available</p>
                     </div>
                   ) : (
-                    getAllStreams().map((stream) => (
+                    allStreams.map((stream) => (
                       <div
                         key={stream.id}
+                        data-stream-id={stream.id}
                         className={`p-3 rounded-lg border transition-all cursor-pointer ${
                           selectedStream?.id === stream.id
                             ? 'bg-blue-500/20 border-blue-400'
                             : 'bg-gray-900/50 border-gray-600/50 hover:bg-gray-800/50'
                         }`}
-                        onClick={() => handleStreamSelect(stream)}
+                        onClick={handleStreamClick}
                       >
                         <div className="flex items-center justify-between mb-2">
                           <div className="flex items-center gap-2">
@@ -695,13 +730,13 @@ export default function WebRTCPlayerDashboard({
             </CardHeader>
             <CardContent>
               <div className="space-y-4">
-                {getAllStreams().length === 0 ? (
+                {allStreams.length === 0 ? (
                   <div className="text-center py-8 text-gray-400">
                     <Monitor className="h-12 w-12 mx-auto mb-4 text-gray-500" />
                     <p>No streams available</p>
                   </div>
                 ) : (
-                  getAllStreams().map((stream) => (
+                  allStreams.map((stream) => (
                     <Card key={stream.id} className="bg-gray-900/50 border-gray-600/50">
                       <CardContent className="p-4">
                         <div className="flex items-center justify-between mb-3">
@@ -773,7 +808,15 @@ export default function WebRTCPlayerDashboard({
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => handleStreamSelect(stream)}
+                          data-stream-id={stream.id}
+                          onClick={(e) => {
+                            const streamId = (e.currentTarget as HTMLElement).dataset.streamId;
+                            const foundStream = allStreams.find(s => s.id === streamId);
+                            if (foundStream) {
+                              setSelectedStream(foundStream);
+                              console.log('📹 Selected stream:', foundStream);
+                            }
+                          }}
                           className="text-blue-400 border-blue-400 hover:bg-blue-400/20"
                         >
                           <Play className="h-4 w-4 mr-1" />

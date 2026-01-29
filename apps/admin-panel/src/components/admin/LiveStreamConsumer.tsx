@@ -92,6 +92,17 @@ export default function LiveStreamConsumer({
   const videoCheckIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const statsIntervalRef = useRef<NodeJS.Timeout | null>(null);
   
+  // ✅ CRITICAL FIX: Interval tracking refs to prevent memory leaks
+  const trackCheckIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const statsCheckIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const readyStateCheckRef = useRef<NodeJS.Timeout | null>(null);
+  const checkForDataRef = useRef<NodeJS.Timeout | null>(null);
+  const checkLiveRef = useRef<NodeJS.Timeout | null>(null);
+  const trackCheckTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const statsCheckTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const checkForDataTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const readyStateCheckTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  
   // 🔥 STRICTMODE-SAFE: Distinguish real unmount from StrictMode fake unmount
   const isRealUnmountRef = useRef(false);
   
@@ -362,9 +373,21 @@ export default function LiveStreamConsumer({
     videoTrackRef.current = track;
     
     // 🔥 CRITICAL: Monitor track for actual data reception
+    // ✅ FIX: Use ref to track interval for proper cleanup
     let trackDataReceived = false;
     let keyframeRequestCount = 0;
-    const checkTrackData = setInterval(() => {
+    
+    // Clear any existing interval first
+    if (trackCheckIntervalRef.current) {
+      clearInterval(trackCheckIntervalRef.current);
+      trackCheckIntervalRef.current = null;
+    }
+    if (trackCheckTimeoutRef.current) {
+      clearTimeout(trackCheckTimeoutRef.current);
+      trackCheckTimeoutRef.current = null;
+    }
+    
+    trackCheckIntervalRef.current = setInterval(() => {
       // Check if track is receiving data by checking its state
       const trackState = {
         readyState: track.readyState,
@@ -385,7 +408,11 @@ export default function LiveStreamConsumer({
             readyState: video.readyState,
             trackState
           });
-          clearInterval(checkTrackData);
+          // ✅ FIX: Clear interval using ref
+          if (trackCheckIntervalRef.current) {
+            clearInterval(trackCheckIntervalRef.current);
+            trackCheckIntervalRef.current = null;
+          }
         }
       } else if (track.readyState === 'live' && !trackDataReceived) {
         // Track is live but no frames yet - re-request keyframe periodically
@@ -426,9 +453,12 @@ export default function LiveStreamConsumer({
       }
     }, 100);
 
-    // Stop checking after 15 seconds (increased from 10)
-    setTimeout(() => {
-      clearInterval(checkTrackData);
+    // ✅ FIX: Stop checking after 15 seconds using ref
+    trackCheckTimeoutRef.current = setTimeout(() => {
+      if (trackCheckIntervalRef.current) {
+        clearInterval(trackCheckIntervalRef.current);
+        trackCheckIntervalRef.current = null;
+      }
       if (!trackDataReceived) {
         console.warn('⚠️ Video track data check timeout - track may not be receiving data', {
           keyframeRequestsSent: keyframeRequestCount,
@@ -727,8 +757,20 @@ export default function LiveStreamConsumer({
     
     // 🔥 CRITICAL: Monitor WebRTC stats to verify video track is receiving packets
     // This helps diagnose if the issue is with data not arriving vs. video element not decoding
+    // ✅ FIX: Use ref to track interval for proper cleanup
     let statsCheckCount = 0;
-    const checkWebRTCStats = setInterval(async () => {
+    
+    // Clear any existing interval first
+    if (statsCheckIntervalRef.current) {
+      clearInterval(statsCheckIntervalRef.current);
+      statsCheckIntervalRef.current = null;
+    }
+    if (statsCheckTimeoutRef.current) {
+      clearTimeout(statsCheckTimeoutRef.current);
+      statsCheckTimeoutRef.current = null;
+    }
+    
+    statsCheckIntervalRef.current = setInterval(async () => {
       statsCheckCount++;
       try {
         if (video.srcObject && track) {
@@ -771,9 +813,12 @@ export default function LiveStreamConsumer({
       }
     }, 100);
     
-    // Stop stats checking after 20 seconds (increased to catch more data)
-    setTimeout(() => {
-      clearInterval(checkWebRTCStats);
+    // ✅ FIX: Stop stats checking after 20 seconds using ref
+    statsCheckTimeoutRef.current = setTimeout(() => {
+      if (statsCheckIntervalRef.current) {
+        clearInterval(statsCheckIntervalRef.current);
+        statsCheckIntervalRef.current = null;
+      }
     }, 20000);
 
     video.oncanplay = () => {
@@ -814,18 +859,36 @@ export default function LiveStreamConsumer({
       
       // 🔥 CRITICAL: When video is waiting, check if track is still live
       // and try to resume play when data arrives
-      const checkForData = setInterval(() => {
+      // ✅ FIX: Use ref to track interval for proper cleanup
+      if (checkForDataRef.current) {
+        clearInterval(checkForDataRef.current);
+        checkForDataRef.current = null;
+      }
+      if (checkForDataTimeoutRef.current) {
+        clearTimeout(checkForDataTimeoutRef.current);
+        checkForDataTimeoutRef.current = null;
+      }
+      
+      checkForDataRef.current = setInterval(() => {
         if (video.readyState >= 2 || video.videoWidth > 0) {
           console.log('✅ Data arrived while waiting, attempting to play...');
-          clearInterval(checkForData);
+          if (checkForDataRef.current) {
+            clearInterval(checkForDataRef.current);
+            checkForDataRef.current = null;
+          }
           if (video.paused) {
             video.play().catch(err => console.warn('⚠️ Play after waiting failed:', err));
           }
         }
       }, 200);
       
-      // Stop checking after 5 seconds
-      setTimeout(() => clearInterval(checkForData), 5000);
+      // ✅ FIX: Stop checking after 5 seconds using ref
+      checkForDataTimeoutRef.current = setTimeout(() => {
+        if (checkForDataRef.current) {
+          clearInterval(checkForDataRef.current);
+          checkForDataRef.current = null;
+        }
+      }, 5000);
     };
 
     video.onstalled = () => {
@@ -846,8 +909,20 @@ export default function LiveStreamConsumer({
     };
 
     // 🔥 CRITICAL: Monitor readyState changes
+    // ✅ FIX: Use ref to track interval for proper cleanup
     let lastReadyState = video.readyState;
-    const readyStateCheck = setInterval(() => {
+    
+    // Clear any existing interval first
+    if (readyStateCheckRef.current) {
+      clearInterval(readyStateCheckRef.current);
+      readyStateCheckRef.current = null;
+    }
+    if (readyStateCheckTimeoutRef.current) {
+      clearTimeout(readyStateCheckTimeoutRef.current);
+      readyStateCheckTimeoutRef.current = null;
+    }
+    
+    readyStateCheckRef.current = setInterval(() => {
       if (video.readyState !== lastReadyState) {
         const readyStateNames = ['HAVE_NOTHING', 'HAVE_METADATA', 'HAVE_CURRENT_DATA', 'HAVE_FUTURE_DATA', 'HAVE_ENOUGH_DATA'];
         console.log(`🔄 Video readyState changed: ${readyStateNames[lastReadyState]} (${lastReadyState}) → ${readyStateNames[video.readyState]} (${video.readyState})`, {
@@ -865,10 +940,24 @@ export default function LiveStreamConsumer({
       }
     }, 200);
 
-    // Clean up intervals when component unmounts or track ends
+    // ✅ FIX: Add timeout to force cleanup after 30 seconds max
+    readyStateCheckTimeoutRef.current = setTimeout(() => {
+      if (readyStateCheckRef.current) {
+        clearInterval(readyStateCheckRef.current);
+        readyStateCheckRef.current = null;
+      }
+    }, 30000);
+
+    // ✅ FIX: Clean up intervals when component unmounts or track ends using refs
     track.onended = () => {
-      clearInterval(readyStateCheck);
-      clearInterval(checkTrackData);
+      if (readyStateCheckRef.current) {
+        clearInterval(readyStateCheckRef.current);
+        readyStateCheckRef.current = null;
+      }
+      if (trackCheckIntervalRef.current) {
+        clearInterval(trackCheckIntervalRef.current);
+        trackCheckIntervalRef.current = null;
+      }
       console.error('❌ Video track ended unexpectedly!');
     };
     
@@ -1289,38 +1378,36 @@ export default function LiveStreamConsumer({
             attachVideoTrack(consumer.track);
                       } else {
             console.log(`⏳ [CONSUMER CALLBACK] Video consumer track not live yet (${consumer.track.readyState}), waiting...`);
-            // Wait for track to become live with proper cleanup
-            const checkLive = setInterval(() => {
+            // ✅ FIX: Wait for track to become live with proper cleanup using ref
+            if (checkLiveRef.current) {
+              clearInterval(checkLiveRef.current);
+              checkLiveRef.current = null;
+            }
+            
+            checkLiveRef.current = setInterval(() => {
               if (consumer.track.readyState === 'live') {
-                if (checkLive) {
-                  clearInterval(checkLive);
+                if (checkLiveRef.current) {
+                  clearInterval(checkLiveRef.current);
+                  checkLiveRef.current = null;
                 }
                 console.log('✅ [CONSUMER CALLBACK] Video consumer track is now live, attaching...');
                 attachVideoTrack(consumer.track);
               } else if (consumer.track.readyState === 'ended') {
-                if (checkLive) {
-                  clearInterval(checkLive);
+                if (checkLiveRef.current) {
+                  clearInterval(checkLiveRef.current);
+                  checkLiveRef.current = null;
                 }
                 console.error('❌ [CONSUMER CALLBACK] Video consumer track ended before becoming live');
               }
             }, 200); // ✅ PERFORMANCE FIX: Increased from 100ms to 200ms to reduce CPU usage
             
-            // Stop checking after 10 seconds with cleanup
-            const timeoutId = setTimeout(() => {
-              if (checkLive) {
-                clearInterval(checkLive);
+            // ✅ FIX: Stop checking after 10 seconds with cleanup using ref
+            setTimeout(() => {
+              if (checkLiveRef.current) {
+                clearInterval(checkLiveRef.current);
+                checkLiveRef.current = null;
               }
             }, 10000);
-            
-            // Store cleanup function (if component unmounts, cleanup will be called)
-            return () => {
-              if (checkLive) {
-                clearInterval(checkLive);
-              }
-              if (timeoutId) {
-                clearTimeout(timeoutId);
-              }
-            };
           }
         } else if (consumer.kind === 'audio') {
           // ✅ Attach audio to separate audio element
@@ -1419,19 +1506,38 @@ export default function LiveStreamConsumer({
     
     isUnmountingRef.current = true;
     
-    // Clear all intervals and timeouts
-    if (videoCheckIntervalRef.current) {
-      clearInterval(videoCheckIntervalRef.current);
-      videoCheckIntervalRef.current = null;
-    }
-    if (statsIntervalRef.current) {
-      clearInterval(statsIntervalRef.current);
-      statsIntervalRef.current = null;
-    }
-    if (playAttemptTimeoutRef.current) {
-      clearTimeout(playAttemptTimeoutRef.current);
-      playAttemptTimeoutRef.current = null;
-    }
+    // ✅ FIX: Clear all intervals and timeouts (comprehensive cleanup)
+    const intervalRefs = [
+      videoCheckIntervalRef,
+      statsIntervalRef,
+      trackCheckIntervalRef,
+      statsCheckIntervalRef,
+      readyStateCheckRef,
+      checkForDataRef,
+      checkLiveRef
+    ];
+    
+    const timeoutRefs = [
+      playAttemptTimeoutRef,
+      trackCheckTimeoutRef,
+      statsCheckTimeoutRef,
+      checkForDataTimeoutRef,
+      readyStateCheckTimeoutRef
+    ];
+    
+    intervalRefs.forEach(ref => {
+      if (ref.current) {
+        clearInterval(ref.current);
+        ref.current = null;
+      }
+    });
+    
+    timeoutRefs.forEach(ref => {
+      if (ref.current) {
+        clearTimeout(ref.current);
+        ref.current = null;
+      }
+    });
 
     // Stop and clear all tracks
     if (videoTrackRef.current) {

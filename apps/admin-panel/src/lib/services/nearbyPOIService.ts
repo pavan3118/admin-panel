@@ -78,7 +78,7 @@ export async function fetchNearbyEmergencyPOIs(
 
       // Convert results to EmergencyPOI format
       const pois: EmergencyPOI[] = results
-        .map((result, idx) => {
+        .map((result, idx): EmergencyPOI | null => {
           const distance = calculateDistance(
             sosLocation.lat,
             sosLocation.lng,
@@ -89,14 +89,19 @@ export async function fetchNearbyEmergencyPOIs(
           // Filter by radius
           if (distance > radius) return null;
 
-          return {
+          // Explicitly create tuple for location
+          const location: [number, number] = [result.latitude, result.longitude];
+          
+          const poi: EmergencyPOI = {
             id: `poi-${category.type}-${result.place_id || idx}`,
             name: result.placeName || 'Unknown',
             type: category.type,
-            location: [result.latitude, result.longitude],
+            location: location,
             distance: distance,
-            address: result.placeAddress,
+            address: result.placeAddress || undefined, // Make optional
           };
+          
+          return poi;
         })
         .filter((poi): poi is EmergencyPOI => poi !== null);
 

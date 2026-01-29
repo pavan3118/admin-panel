@@ -16,10 +16,11 @@
 
     /* Linting */
     "strict": false,
-    "noUnusedLocals": false,
-    "noUnusedParameters": false,
-    "noImplicitAny": false,
+    "noUnusedLocals": true,         // ✅ Phase 1: Enable unused locals detection
+    "noUnusedParameters": true,    // ✅ Phase 1: Enable unused parameters detection
+    "noImplicitAny": false,         // Phase 3: Will enable after fixing Phase 1 & 2
     "noFallthroughCasesInSwitch": false,
+    "strictNullChecks": false,      // Phase 2: Will enable after fixing Phase 1
 
     "baseUrl": ".",
     "paths": {

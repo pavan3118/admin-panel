@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -89,6 +89,62 @@ export default function EmergencyMissionDashboard({
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
+  // ✅ OPTIMIZED: Extract transformation logic to useCallback
+  const transformEventToMission = useCallback((event: SOSEvent): EmergencyMission => {
+    return {
+      id: event.id,
+      name: `${event.emergency_type || 'Emergency'} - ${event.user?.name || event.user?.full_name || 'User'}`,
+      description: event.description || event.emergency_type || 'Emergency situation',
+      emergency_type: event.emergency_type || 'other',
+      priority: event.priority || 'medium',
+      status: event.status === 'active' ? 'active' : event.status === 'resolved' ? 'completed' : 'in_progress',
+      created_at: event.created_at || new Date().toISOString(),
+      updated_at: event.updated_at || event.created_at || new Date().toISOString(),
+      assigned_helpers: event.assigned_helper_id ? [event.assigned_helper_id] : [],
+      assigned_responders: event.assigned_responder_id ? [event.assigned_responder_id] : [],
+      sos_events: [event.id],
+      location: {
+        latitude: event.latitude || 0,
+        longitude: event.longitude || 0,
+        address: event.address || `${event.latitude}, ${event.longitude}`
+      },
+      progress: event.status === 'resolved' ? 100 : event.status === 'active' ? 50 : 25,
+      estimated_completion: null,
+      actual_completion: event.status === 'resolved' ? event.updated_at : null,
+      notes: [],
+      coordinator: 'System'
+    };
+  }, []);
+
+  // ✅ OPTIMIZED: Memoize metrics calculation
+  const calculatedMetrics = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const todayTimestamp = today.getTime();
+    
+    const completedToday = missions.filter(m => {
+      if (m.status !== 'completed' || !m.actual_completion) return false;
+      const completionTimestamp = new Date(m.actual_completion).getTime();
+      return completionTimestamp >= todayTimestamp;
+    }).length;
+    
+    return {
+      activeMissions: missions.filter(m => m.status === 'active' || m.status === 'in_progress').length,
+      totalMissions: missions.length,
+      completedToday,
+      averageCompletionTime: 0, // Calculate from actual completion times if available
+      activePersonnel: new Set([
+        ...missions.flatMap(m => m.assigned_helpers),
+        ...missions.flatMap(m => m.assigned_responders)
+      ]).size
+    };
+  }, [missions]);
+
+  // Update metrics when missions change
+  useEffect(() => {
+    setMetrics(calculatedMetrics);
+  }, [calculatedMetrics]);
+
   // Load real missions from database
   useEffect(() => {
     const loadMissions = async () => {
@@ -99,52 +155,10 @@ export default function EmergencyMissionDashboard({
         const { SOSDataService } = await import('@/lib/services/sosDataService');
         const activeEvents = await SOSDataService.getActiveSOSEvents();
         
-        // Convert SOS events to missions
-        const missions: EmergencyMission[] = activeEvents.map((event) => ({
-          id: event.id,
-          name: `${event.emergency_type || 'Emergency'} - ${event.user?.name || event.user?.full_name || 'User'}`,
-          description: event.description || event.emergency_type || 'Emergency situation',
-          emergency_type: event.emergency_type || 'other',
-          priority: event.priority || 'medium',
-          status: event.status === 'active' ? 'active' : event.status === 'resolved' ? 'completed' : 'in_progress',
-          created_at: event.created_at || new Date().toISOString(),
-          updated_at: event.updated_at || event.created_at || new Date().toISOString(),
-          assigned_helpers: event.assigned_helper_id ? [event.assigned_helper_id] : [],
-          assigned_responders: event.assigned_responder_id ? [event.assigned_responder_id] : [],
-          sos_events: [event.id],
-          location: {
-            latitude: event.latitude || 0,
-            longitude: event.longitude || 0,
-            address: event.address || `${event.latitude}, ${event.longitude}`
-          },
-          progress: event.status === 'resolved' ? 100 : event.status === 'active' ? 50 : 25,
-          estimated_completion: null,
-          actual_completion: event.status === 'resolved' ? event.updated_at : null,
-          notes: [],
-          coordinator: 'System'
-        }));
+        // Convert SOS events to missions using extracted function
+        const missions: EmergencyMission[] = activeEvents.map(transformEventToMission);
         
         setMissions(missions);
-        
-        // Calculate metrics from real data
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const completedToday = missions.filter(m => 
-          m.status === 'completed' && 
-          m.actual_completion && 
-          new Date(m.actual_completion) >= today
-        ).length;
-        
-        setMetrics({
-          activeMissions: missions.filter(m => m.status === 'active' || m.status === 'in_progress').length,
-          totalMissions: missions.length,
-          completedToday,
-          averageCompletionTime: 0, // Calculate from actual completion times if available
-          activePersonnel: new Set([
-            ...missions.flatMap(m => m.assigned_helpers),
-            ...missions.flatMap(m => m.assigned_responders)
-          ]).size
-        });
       } catch (error) {
         console.error('Error loading missions:', error);
         setMissions([]);
@@ -154,91 +168,54 @@ export default function EmergencyMissionDashboard({
     };
 
     loadMissions();
-  }, []);
+  }, [transformEventToMission]);
 
-  const handleRefresh = async () => {
+  // ✅ OPTIMIZED: Stable callback for refresh
+  const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     try {
       // Reload missions from database
       const { SOSDataService } = await import('@/lib/services/sosDataService');
       const activeEvents = await SOSDataService.getActiveSOSEvents();
       
-      const missions: EmergencyMission[] = activeEvents.map((event) => ({
-        id: event.id,
-        name: `${event.emergency_type || 'Emergency'} - ${event.user?.name || event.user?.full_name || 'User'}`,
-        description: event.description || event.emergency_type || 'Emergency situation',
-        emergency_type: event.emergency_type || 'other',
-        priority: event.priority || 'medium',
-        status: event.status === 'active' ? 'active' : event.status === 'resolved' ? 'completed' : 'in_progress',
-        created_at: event.created_at || new Date().toISOString(),
-        updated_at: event.updated_at || event.created_at || new Date().toISOString(),
-        assigned_helpers: event.assigned_helper_id ? [event.assigned_helper_id] : [],
-        assigned_responders: event.assigned_responder_id ? [event.assigned_responder_id] : [],
-        sos_events: [event.id],
-        location: {
-          latitude: event.latitude || 0,
-          longitude: event.longitude || 0,
-          address: event.address || `${event.latitude}, ${event.longitude}`
-        },
-        progress: event.status === 'resolved' ? 100 : event.status === 'active' ? 50 : 25,
-        estimated_completion: null,
-        actual_completion: event.status === 'resolved' ? event.updated_at : null,
-        notes: [],
-        coordinator: 'System'
-      }));
+      // Use extracted transformation function
+      const missions: EmergencyMission[] = activeEvents.map(transformEventToMission);
       
       setMissions(missions);
-      
-      // Recalculate metrics
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const completedToday = missions.filter(m => 
-        m.status === 'completed' && 
-        m.actual_completion && 
-        new Date(m.actual_completion) >= today
-      ).length;
-      
-      setMetrics({
-        activeMissions: missions.filter(m => m.status === 'active' || m.status === 'in_progress').length,
-        totalMissions: missions.length,
-        completedToday,
-        averageCompletionTime: 0,
-        activePersonnel: new Set([
-          ...missions.flatMap(m => m.assigned_helpers),
-          ...missions.flatMap(m => m.assigned_responders)
-        ]).size
-      });
     } catch (error) {
       console.error('Error refreshing missions:', error);
     } finally {
       setIsRefreshing(false);
     }
-  };
+  }, [transformEventToMission]);
 
-  const handleCreateMission = () => {
+  // ✅ OPTIMIZED: Stable callbacks for handlers
+  const handleCreateMission = useCallback(() => {
     setShowCreateModal(true);
-  };
+  }, []);
 
-  const handleMissionClick = (mission: EmergencyMission) => {
+  const handleMissionClick = useCallback((mission: EmergencyMission) => {
     setSelectedMission(mission);
     setActiveTab('details');
-  };
+  }, []);
 
-  const handleStatusChange = (missionId: string, newStatus: EmergencyMission['status']) => {
+  const handleStatusChange = useCallback((missionId: string, newStatus: EmergencyMission['status']) => {
+    const now = new Date().toISOString();
     setMissions(prev => 
       prev.map(m => 
         m.id === missionId 
-          ? { ...m, status: newStatus, updated_at: new Date().toISOString() }
+          ? { ...m, status: newStatus, updated_at: now }
           : m
       )
     );
     
     if (selectedMission?.id === missionId) {
-      setSelectedMission(prev => prev ? { ...prev, status: newStatus, updated_at: new Date().toISOString() } : null);
+      setSelectedMission(prev => prev ? { ...prev, status: newStatus, updated_at: now } : null);
     }
-  };
+  }, [selectedMission]);
 
-  const handleCompleteMission = (missionId: string) => {
+  const handleCompleteMission = useCallback((missionId: string) => {
+    const now = new Date().toISOString();
     setMissions(prev => 
       prev.map(m => 
         m.id === missionId 
@@ -246,8 +223,8 @@ export default function EmergencyMissionDashboard({
               ...m, 
               status: 'completed', 
               progress: 100,
-              actual_completion: new Date().toISOString(),
-              updated_at: new Date().toISOString() 
+              actual_completion: now,
+              updated_at: now
             }
           : m
       )
@@ -258,19 +235,22 @@ export default function EmergencyMissionDashboard({
         ...prev, 
         status: 'completed', 
         progress: 100,
-        actual_completion: new Date().toISOString(),
-        updated_at: new Date().toISOString() 
+        actual_completion: now,
+        updated_at: now
       } : null);
     }
-  };
+  }, [selectedMission]);
 
-  const filteredMissions = missions.filter(mission => {
-    const matchesStatus = filterStatus === 'all' || mission.status === filterStatus;
-    const matchesSearch = searchQuery === '' || 
-      mission.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      mission.description.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesStatus && matchesSearch;
-  });
+  // ✅ OPTIMIZED: Memoize filtered missions
+  const filteredMissions = useMemo(() => {
+    return missions.filter(mission => {
+      const matchesStatus = filterStatus === 'all' || mission.status === filterStatus;
+      const matchesSearch = searchQuery === '' || 
+        mission.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        mission.description.toLowerCase().includes(searchQuery.toLowerCase());
+      return matchesStatus && matchesSearch;
+    });
+  }, [missions, filterStatus, searchQuery]);
 
   const getStatusColor = (status: EmergencyMission['status']) => {
     switch (status) {
@@ -411,7 +391,7 @@ export default function EmergencyMissionDashboard({
         </Card>
       </div>
 
-      <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as 'missions' | 'details')}>
+      <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList className="grid w-full grid-cols-2 mb-6 bg-black/50 border border-gray-700">
           <TabsTrigger 
             value="missions" 
@@ -438,13 +418,13 @@ export default function EmergencyMissionDashboard({
                 type="text"
                 placeholder="Search missions..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={handleSearchChange}
                 className="w-full px-4 py-2 bg-black/50 border border-gray-700 rounded-md text-white placeholder-gray-400 focus:outline-none focus:border-orange-400"
               />
             </div>
             <select
               value={filterStatus}
-              onChange={(e) => setFilterStatus(e.target.value)}
+              onChange={handleFilterStatusChange}
               className="px-4 py-2 bg-black/50 border border-gray-700 rounded-md text-white focus:outline-none focus:border-orange-400"
             >
               <option value="all">All Status</option>
@@ -470,7 +450,12 @@ export default function EmergencyMissionDashboard({
                 <Card 
                   key={mission.id} 
                   className="bg-black/50 border-orange-400/50 hover:border-orange-400 transition-all cursor-pointer"
-                  onClick={() => handleMissionClick(mission)}
+                  data-mission-id={mission.id}
+                  onClick={(e) => {
+                    const missionId = (e.currentTarget as HTMLElement).dataset.missionId;
+                    const mission = missions.find(m => m.id === missionId);
+                    if (mission) handleMissionClick(mission);
+                  }}
                 >
                   <CardContent className="p-4">
                     <div className="flex items-start justify-between">
@@ -582,7 +567,7 @@ export default function EmergencyMissionDashboard({
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => setActiveTab('missions')}
+                      onClick={handleBackToMissions}
                       className="bg-gray-500/20 text-gray-300 border-gray-400"
                     >
                       Back to Missions
@@ -690,11 +675,7 @@ export default function EmergencyMissionDashboard({
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => {
-                        if (onMapFocus) {
-                          onMapFocus(selectedMission.location.latitude, selectedMission.location.longitude);
-                        }
-                      }}
+                      onClick={handleMapFocusClick}
                       className="bg-cyan-500/20 text-cyan-300 border-cyan-400 hover:bg-cyan-500/30"
                     >
                       <Navigation className="w-4 h-4 mr-2" />
@@ -712,7 +693,7 @@ export default function EmergencyMissionDashboard({
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => handleCompleteMission(selectedMission.id)}
+                        onClick={handleCompleteMissionClick}
                         className="bg-green-500/20 text-green-300 border-green-400 hover:bg-green-500/30"
                       >
                         <CheckCircle className="w-4 h-4 mr-2" />
@@ -744,7 +725,7 @@ export default function EmergencyMissionDashboard({
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => setShowCreateModal(false)}
+                  onClick={handleCloseModal}
                   className="text-gray-400 hover:text-white"
                 >
                   <XCircle className="w-4 h-4" />
@@ -758,7 +739,7 @@ export default function EmergencyMissionDashboard({
                 </AlertDescription>
               </Alert>
               <Button
-                onClick={() => setShowCreateModal(false)}
+                onClick={handleCloseModal}
                 className="w-full bg-orange-500/20 text-orange-300 border-orange-400 hover:bg-orange-500/30"
               >
                 Close

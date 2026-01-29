@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -175,15 +175,25 @@ const SecurityDashboard = () => {
     setIsRefreshing(false);
   };
 
-  const resolveAlert = (alertId: string) => {
+  // ✅ OPTIMIZED: Stable callback for resolve
+  const resolveAlert = useCallback((alertId: string) => {
     setAlerts(prev => prev.map(alert => 
       alert.id === alertId ? { ...alert, resolved: true } : alert
     ));
-  };
+  }, []);
 
-  const criticalAlerts = alerts.filter(alert => alert.severity === 'critical' && !alert.resolved);
-  const highAlerts = alerts.filter(alert => alert.severity === 'high' && !alert.resolved);
-  const unresolvedAlerts = alerts.filter(alert => !alert.resolved);
+  // ✅ OPTIMIZED: Memoize filtered alerts (CRITICAL FIX)
+  const { criticalAlerts, highAlerts, unresolvedAlerts } = useMemo(() => {
+    const critical = alerts.filter(alert => alert.severity === 'critical' && !alert.resolved);
+    const high = alerts.filter(alert => alert.severity === 'high' && !alert.resolved);
+    const unresolved = alerts.filter(alert => !alert.resolved);
+    
+    return {
+      criticalAlerts: critical,
+      highAlerts: high,
+      unresolvedAlerts: unresolved
+    };
+  }, [alerts]);
 
   return (
     <div className="space-y-6">
@@ -308,7 +318,11 @@ const SecurityDashboard = () => {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => resolveAlert(alert.id)}
+                    data-alert-id={alert.id}
+                    onClick={(e) => {
+                      const alertId = (e.currentTarget as HTMLElement).dataset.alertId;
+                      if (alertId) resolveAlert(alertId);
+                    }}
                     className="border-green-600 text-green-400 hover:bg-green-600 hover:text-white"
                   >
                     <CheckCircle className="h-3 w-3" />

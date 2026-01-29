@@ -1,10 +1,16 @@
 /**
- * Traffic-Aware Route Service with Caching
- * Provides cached route calculations to prevent excessive API calls
+ * Route Service with Caching (FREE - No API costs)
+ * Provides cached route calculations using Haversine formula
  * CRITICAL: Only call this when responder is assigned, NOT repeatedly
+ * 
+ * ✅ FREE FEATURES:
+ * - Haversine distance calculation
+ * - ETA estimation based on average speed
+ * - Straight-line route visualization
+ * - Zero API costs
  */
 
-import MapMyIndiaApiService from './mapmyindiaApiService';
+import { calculateDistanceAndETA, haversineDistance } from '@/lib/utils/haversine';
 import { Responder } from '@/types/sos';
 import { getResponderVehicleType } from './intelligentResponderService';
 
@@ -13,7 +19,6 @@ interface RouteCacheEntry {
     polyline: [number, number][];
     eta: number; // seconds
     distance: number; // meters
-    trafficDelay?: number; // seconds
   };
   timestamp: number;
 }
@@ -36,21 +41,39 @@ function getCacheKey(
 }
 
 /**
- * Get traffic-aware route with caching
+ * Generate straight-line route polyline
+ */
+function generateRoutePolyline(
+  from: { lat: number; lng: number },
+  to: { lat: number; lng: number },
+  numPoints: number = 20
+): [number, number][] {
+  const polyline: [number, number][] = [];
+  
+  for (let i = 0; i <= numPoints; i++) {
+    const ratio = i / numPoints;
+    const lat = from.lat + (to.lat - from.lat) * ratio;
+    const lng = from.lng + (to.lng - from.lng) * ratio;
+    polyline.push([lat, lng]);
+  }
+  
+  return polyline;
+}
+
+/**
+ * Get route with caching (FREE - uses Haversine formula)
  * ⚠️ CRITICAL: Only call this when responder is assigned, NOT repeatedly
  */
 export async function getTrafficAwareRoute(
   responder: Responder,
   sosLocation: { lat: number; lng: number },
   options: {
-    withTraffic?: boolean;
     forceRefresh?: boolean;
   } = {}
 ): Promise<{
   polyline: [number, number][];
   eta: number;
   distance: number;
-  trafficDelay?: number;
 }> {
   const cacheKey = getCacheKey(responder, sosLocation);
 
@@ -64,35 +87,38 @@ export async function getTrafficAwareRoute(
   }
 
   console.log(
-    `🗺️ Calculating traffic-aware route: Responder ${responder.id} → SOS`
+    `🗺️ Calculating route (FREE - Haversine): Responder ${responder.id} → SOS`
   );
 
   try {
     const vehicleType = getResponderVehicleType(responder);
+    
+    // Get average speed based on vehicle type
+    const speeds: Record<string, number> = {
+      ambulance: 50,
+      police: 45,
+      fire: 40,
+      car: 35,
+    };
+    const averageSpeed = speeds[vehicleType] || 35;
 
-    const result = await MapMyIndiaApiService.getDirections(
-      [responder.latitude!, responder.longitude!],
-      [sosLocation.lat, sosLocation.lng],
-      [], // No waypoints
-      {
-        geometries: 'polyline',
-        overview: 'full',
-        steps: true,
-        withTraffic: options.withTraffic ?? true,
-        vehicle: vehicleType,
-      }
+    // Calculate distance and ETA using Haversine formula
+    const { distance, eta } = calculateDistanceAndETA(
+      { lat: responder.latitude!, lng: responder.longitude! },
+      sosLocation,
+      averageSpeed
     );
 
-    if (!result.routes || result.routes.length === 0) {
-      throw new Error('No route found');
-    }
+    // Generate straight-line polyline for visualization
+    const polyline = generateRoutePolyline(
+      { lat: responder.latitude!, lng: responder.longitude! },
+      sosLocation
+    );
 
-    const route = result.routes[0];
     const routeData = {
-      polyline: route.geometry.coordinates as [number, number][],
-      eta: route.duration, // seconds
-      distance: route.distance, // meters
-      trafficDelay: route.duration, // MapMyIndia includes traffic in duration
+      polyline,
+      eta, // seconds
+      distance, // meters
     };
 
     // Cache it
@@ -110,7 +136,7 @@ export async function getTrafficAwareRoute(
     }
 
     console.log(
-      `✅ Route calculated: ${(routeData.distance / 1000).toFixed(2)}km, ETA: ${Math.round(routeData.eta / 60)}min`
+      `✅ Route calculated (Haversine): ${(routeData.distance / 1000).toFixed(2)}km, ETA: ${Math.round(routeData.eta / 60)}min`
     );
 
     return routeData;

@@ -7,6 +7,7 @@ import { SmartPowerMode } from '@/components/admin/SmartPowerMode';
 import { DisclaimerPanel } from '@/components/admin/DisclaimerPanel';
 import { MapSearch } from '@/components/map/MapSearch';
 import { MapFilterPanel } from '@/components/map/MapFilterPanel';
+import { SectionErrorBoundary } from '@/components/ui/SectionErrorBoundary';
 
 // Lazy load dashboard components for code splitting with error handling
 const RealtimeSOSDashboard = lazy(() => 
@@ -55,10 +56,11 @@ import {
   getRespondersWithLocations, 
   subscribeToResponderLocations,
   subscribeToResponderProfiles,
+  getResponderById,
   type ResponderWithLocation 
 } from '@/lib/services/responderDataService';
 // Removed: webrtcAdminHandler - Now using MediaSoup architecture instead
-import { SOSEvent, Helper, Responder, Hospital, MapMarker, EmergencyType, SOSStatus } from '@/types/sos';
+import { SOSEvent, Responder, Hospital, MapMarker, EmergencyType, SOSStatus } from '@/types/sos';
 import { MapFilters } from '@/types/map';
 import { formatRelativeTime, getEmergencyTypeColor, getStatusColor } from '@/lib/utils';
 import { MAPMYINDIA_CONFIG } from '@/lib/mapmyindia';
@@ -77,7 +79,7 @@ import {
   Clock, 
   Phone, 
   Star, 
-  Shield, 
+  Shield,
   Zap, 
   Settings, 
   Database, 
@@ -124,7 +126,6 @@ type MapFocusOptions = {
 
 const AdminDashboard: React.FC = () => {
   const [sosEvents, setSosEvents] = useState<SOSEvent[]>([]);
-  const [helpers, setHelpers] = useState<Helper[]>([]);
   const [responders, setResponders] = useState<Responder[]>([]);
   const [hospitals, setHospitals] = useState<Hospital[]>([]);
   // ✅ PERFORMANCE: Markers are now computed via useMemo instead of state
@@ -154,7 +155,6 @@ const AdminDashboard: React.FC = () => {
   const [selectedSOSEvent, setSelectedSOSEvent] = useState<SOSEvent | null>(null);
   const [mapFilters, setMapFilters] = useState<MapFilters>({
     showSOS: true,
-    showHelpers: true,
     showResponders: true,
     showHospitals: true,
     showUsers: false,
@@ -185,8 +185,6 @@ const AdminDashboard: React.FC = () => {
   }
   const [stats, setStats] = useState({
     activeSOS: 0,
-    totalHelpers: 0,
-    availableHelpers: 0,
     totalResponders: 0,
     availableResponders: 0,
     // Enhanced performance metrics
@@ -455,7 +453,6 @@ const AdminDashboard: React.FC = () => {
           device_info: alert.device_info || null,
           app_version: alert.app_version || null,
           created_at: alert.triggered_at || new Date().toISOString(),
-          assigned_helper_id: alert.assigned_helper_id || null,
           assigned_responder_id: alert.assigned_responder_id || null,
           // Preserve user object from enriched alert to display user names
           user: alert.user || undefined,
@@ -464,13 +461,11 @@ const AdminDashboard: React.FC = () => {
         setSosEvents(convertedEvents);
         
         // Load other data using existing API service (with timeout)
-        let helpersRes: any = { error: null, helpers: [] };
         let respondersRes: any = { error: null, data: [] };
         let hospitalsRes: any = { error: null, hospitals: [] };
         
         try {
           const dataPromise = Promise.all([
-            APIService.getHelpers(),
             getRespondersWithLocations({ 
               is_available: true, 
               is_on_duty: true,
@@ -482,15 +477,12 @@ const AdminDashboard: React.FC = () => {
             setTimeout(() => reject(new Error('Data loading timeout')), 10000)
           );
           const results = await Promise.race([dataPromise, timeoutPromise]) as any[];
-          helpersRes = results[0];
-          respondersRes = results[1];
-          hospitalsRes = results[2];
+          respondersRes = results[0];
+          hospitalsRes = results[1];
         } catch (error) {
           console.warn('⚠️ Data loading timed out or failed, using empty data:', error);
           // Results already set to empty defaults above
         }
-
-        if (!helpersRes.error) setHelpers(helpersRes.helpers);
         
         // Handle responders with fallback for strict filtering
         if (respondersRes.error) {
@@ -509,8 +501,8 @@ const AdminDashboard: React.FC = () => {
             const convertedResponders: Responder[] = fallbackRes.data.map((r) => ({
               id: r.id,
               user_id: r.user_id,
-              name: r.organization_name || 'Unknown',
-              phone: '',
+              name: r.name || r.organization_name || r.full_name || 'Unknown',
+              phone: r.phone || r.phone_number || '',
               organization: r.organization_name || '',
               organization_name: r.organization_name || '',
               badge_number: r.badge_number || '',
@@ -531,6 +523,10 @@ const AdminDashboard: React.FC = () => {
               emergency_types: [],
               created_at: r.created_at || new Date().toISOString(),
               updated_at: r.updated_at || new Date().toISOString(),
+              user: r.email || r.avatar_url ? {
+                email: r.email || '',
+                avatar_url: r.avatar_url || null,
+              } : undefined,
             }));
             setResponders(convertedResponders);
             } else {
@@ -558,8 +554,8 @@ const AdminDashboard: React.FC = () => {
               const convertedResponders: Responder[] = fallbackRes.data.map((r) => ({
                 id: r.id,
                 user_id: r.user_id,
-                name: r.organization_name || 'Unknown',
-                phone: '',
+                name: r.name || r.organization_name || r.full_name || 'Unknown',
+                phone: r.phone || r.phone_number || '',
                 organization: r.organization_name || '',
                 organization_name: r.organization_name || '',
                 badge_number: r.badge_number || '',
@@ -580,6 +576,10 @@ const AdminDashboard: React.FC = () => {
                 emergency_types: [],
                 created_at: r.created_at || new Date().toISOString(),
                 updated_at: r.updated_at || new Date().toISOString(),
+                user: r.email || r.avatar_url ? {
+                  email: r.email || '',
+                  avatar_url: r.avatar_url || null,
+                } : undefined,
               }));
               setResponders(convertedResponders);
               } else {
@@ -592,12 +592,12 @@ const AdminDashboard: React.FC = () => {
             }
           } else {
             console.log(`✅ Loaded ${respondersRes.data.length} responders with locations:`, respondersRes.data);
-            // Convert ResponderWithLocation to Responder format
+            // Convert ResponderWithLocation to Responder format (now includes user data)
             const convertedResponders: Responder[] = respondersRes.data.map((r) => ({
               id: r.id,
               user_id: r.user_id,
-              name: r.organization_name || 'Unknown',
-              phone: '', // Will be fetched from users table if needed
+              name: r.name || r.organization_name || r.full_name || 'Unknown',
+              phone: r.phone || r.phone_number || '',
               organization: r.organization_name || '',
               organization_name: r.organization_name || '',
               badge_number: r.badge_number || '',
@@ -618,18 +618,22 @@ const AdminDashboard: React.FC = () => {
               emergency_types: [],
               created_at: r.created_at || new Date().toISOString(),
               updated_at: r.updated_at || new Date().toISOString(),
+              user: r.email || r.avatar_url ? {
+                email: r.email || '',
+                avatar_url: r.avatar_url || null,
+              } : undefined,
             }));
             setResponders(convertedResponders);
           }
         }
         if (!hospitalsRes.error) setHospitals(hospitalsRes.hospitals);
 
-        // Convert responders for stats
+        // Convert responders for stats (now includes user data)
         const respondersForStats: Responder[] = respondersRes.error ? [] : respondersRes.data.map((r) => ({
           id: r.id,
           user_id: r.user_id,
-          name: r.organization_name || 'Unknown',
-          phone: '',
+          name: r.name || r.organization_name || r.full_name || 'Unknown',
+          phone: r.phone || r.phone_number || '',
           organization: r.organization_name || '',
           latitude: r.latitude,
           longitude: r.longitude,
@@ -639,7 +643,7 @@ const AdminDashboard: React.FC = () => {
           created_at: r.created_at || new Date().toISOString(),
           updated_at: r.updated_at || new Date().toISOString(),
         }));
-        updateStats(convertedEvents, helpersRes.helpers || [], respondersForStats);
+        updateStats(convertedEvents, respondersForStats);
         console.log('✅ Initial data loading completed successfully');
       } catch (error) {
         console.error('❌ Error loading data:', error);
@@ -662,11 +666,10 @@ const AdminDashboard: React.FC = () => {
   useEffect(() => {
     const realtimeService = new RealtimeService();
     let unsubscribeSOS: (() => void) | null = null;
-    let unsubscribeHelpers: (() => void) | null = null;
     let unsubscribeResponders: (() => void) | null = null;
     
     // ✅ FIX: Use proper import instead of require to prevent crashes
-    import('@/lib/services/realtimeBatcher').then(({ sosEventBatcher, helperBatcher, responderBatcher }) => {
+    import('@/lib/services/realtimeBatcher').then(({ sosEventBatcher, responderBatcher }) => {
       // Subscribe to batched updates
       unsubscribeSOS = sosEventBatcher.subscribe((updates) => {
       setSosEvents(prev => {
@@ -695,26 +698,6 @@ const AdminDashboard: React.FC = () => {
       });
     });
 
-      unsubscribeHelpers = helperBatcher.subscribe((updates) => {
-      setHelpers(prev => {
-        let next = [...prev];
-        if (updates.deletes.length > 0) {
-          const deleteSet = new Set(updates.deletes);
-          next = next.filter(h => !deleteSet.has(h.id));
-        }
-        if (updates.updates.length > 0) {
-          const updateMap = new Map(updates.updates.map(h => [h.id, h]));
-          next = next.map(h => updateMap.get(h.id) || h);
-        }
-        if (updates.inserts.length > 0) {
-          const existingIds = new Set(next.map(h => h.id));
-          const newItems = updates.inserts.filter(h => !existingIds.has(h.id));
-          next = [...next, ...newItems];
-        }
-        return next;
-      });
-    });
-
       unsubscribeResponders = responderBatcher.subscribe((updates) => {
       setResponders(prev => {
         let next = [...prev];
@@ -738,7 +721,6 @@ const AdminDashboard: React.FC = () => {
       // Initialize real-time service (it will batch updates automatically)
       realtimeService.subscribeToAll({
         onSOSEvent: () => {}, // Batched updates handled above
-        onHelper: () => {},
         onResponder: () => {}
       });
     }).catch((error) => {
@@ -755,20 +737,6 @@ const AdminDashboard: React.FC = () => {
                 return updated;
               } else {
                 return [payload.new, ...prev];
-              }
-            });
-          }
-        },
-        onHelper: (payload) => {
-          if (payload.new) {
-            setHelpers(prev => {
-              const index = prev.findIndex(h => h.id === payload.new.id);
-              if (index !== -1) {
-                const updated = [...prev];
-                updated[index] = payload.new;
-                return updated;
-              } else {
-                return [...prev, payload.new];
               }
             });
           }
@@ -809,6 +777,7 @@ const AdminDashboard: React.FC = () => {
           setResponders(prev => {
             const index = prev.findIndex(r => r.user_id === payload.new!.user_id);
             if (index !== -1) {
+              // Existing responder - update location
               const updated = [...prev];
               updated[index] = {
                 ...updated[index],
@@ -820,8 +789,55 @@ const AdminDashboard: React.FC = () => {
                 location_updated_at: payload.new!.updated_at,
               };
               return updated;
+            } else {
+              // ✅ NEW: Responder not in state - fetch profile and add them
+              // This handles the case where a responder gets a location update before their profile is loaded
+              getResponderById(payload.new!.user_id).then(({ data, error }) => {
+                if (!error && data && data.verification_status === 'verified') {
+                  // Only add verified responders
+                  const converted: Responder = {
+                    id: data.id,
+                    user_id: data.user_id,
+                    name: data.name || data.organization_name || data.full_name || 'Unknown',
+                    phone: data.phone || data.phone_number || '',
+                    organization: data.organization_name || '',
+                    organization_name: data.organization_name || '',
+                    badge_number: data.badge_number || '',
+                    vehicle_type: data.vehicle_type,
+                    latitude: data.latitude || payload.new!.lat,
+                    longitude: data.longitude || payload.new!.lng,
+                    status: data.is_available ? 'available' : 'busy',
+                    is_available: data.is_available,
+                    is_on_duty: data.is_on_duty,
+                    verification_status: data.verification_status,
+                    rating: data.rating,
+                    total_responses: data.total_responses,
+                    accuracy: payload.new!.accuracy,
+                    speed: payload.new!.speed,
+                    heading: payload.new!.heading,
+                    location_updated_at: payload.new!.updated_at,
+                    is_verified: data.verification_status === 'verified',
+                    emergency_types: [],
+                    created_at: data.created_at || new Date().toISOString(),
+                    updated_at: data.updated_at || new Date().toISOString(),
+                    user: data.email || data.avatar_url ? {
+                      email: data.email || '',
+                      avatar_url: data.avatar_url || null,
+                    } : undefined,
+                  };
+                  setResponders(prev => {
+                    // Check again to avoid duplicates
+                    if (!prev.find(r => r.user_id === converted.user_id)) {
+                      return [...prev, converted];
+                    }
+                    return prev;
+                  });
+                }
+              }).catch(err => {
+                console.warn(`⚠️ Failed to fetch responder profile for ${payload.new!.user_id}:`, err);
+              });
+              return prev; // Return unchanged for now, will be updated async
             }
-            return prev;
           });
 
           // If this responder is assigned to an active SOS, recalculate route
@@ -878,8 +894,8 @@ const AdminDashboard: React.FC = () => {
                       const converted: Responder = {
                         id: newResponder.id,
                         user_id: newResponder.user_id,
-                        name: newResponder.organization_name || 'Unknown',
-                        phone: '',
+                        name: newResponder.name || newResponder.organization_name || newResponder.full_name || 'Unknown',
+                        phone: newResponder.phone || newResponder.phone_number || '',
                         organization: newResponder.organization_name || '',
                         organization_name: newResponder.organization_name || '',
                         badge_number: newResponder.badge_number || '',
@@ -900,6 +916,10 @@ const AdminDashboard: React.FC = () => {
                         emergency_types: [],
                         created_at: newResponder.created_at || new Date().toISOString(),
                         updated_at: newResponder.updated_at || new Date().toISOString(),
+                        user: newResponder.email || newResponder.avatar_url ? {
+                          email: newResponder.email || '',
+                          avatar_url: newResponder.avatar_url || null,
+                        } : undefined,
                       };
                       return [...prev, converted];
                     });
@@ -920,7 +940,6 @@ const AdminDashboard: React.FC = () => {
     return () => {
       realtimeService.unsubscribe();
       if (unsubscribeSOS) unsubscribeSOS();
-      if (unsubscribeHelpers) unsubscribeHelpers();
       if (unsubscribeResponders) unsubscribeResponders();
       if (unsubscribeResponderLocations) unsubscribeResponderLocations();
       if (unsubscribeResponderProfiles) unsubscribeResponderProfiles();
@@ -955,12 +974,11 @@ const AdminDashboard: React.FC = () => {
       if (!validateCoordinates(event.latitude, event.longitude)) return;
 
       try {
-        // Find nearest responder using Distance Matrix API
+        // Find nearest responder using Haversine formula (FREE - no API costs)
         const nearest = await findNearestResponder(
           { lat: event.latitude, lng: event.longitude },
           responders,
           {
-            withTraffic: true,
             maxAlternatives: 3,
           }
         );
@@ -1101,7 +1119,7 @@ const AdminDashboard: React.FC = () => {
                   const nearest = await findNearestResponder(
                     { lat: event.latitude, lng: event.longitude },
                     responders,
-                    { withTraffic: true }
+                    {}
                   );
                   if (nearest) {
                     console.log('🧠 Best responder:', nearest.best);
@@ -1126,20 +1144,6 @@ const AdminDashboard: React.FC = () => {
       // Log summary of invalid SOS events (if any)
       if (invalidSOSCount > 0) {
         console.warn(`⚠️ ${invalidSOSCount} SOS event(s) filtered out due to invalid coordinates (0, 0). IDs: ${invalidSOSIds.slice(0, 5).join(', ')}${invalidSOSIds.length > 5 ? '...' : ''}`);
-      }
-
-      // Add helper markers
-      if (mapFilters.showHelpers && helpers && Array.isArray(helpers)) {
-        helpers.forEach((helper: Helper) => {
-          if (!helper || !helper.id) return;
-          newMarkers.push({
-            id: `helper-${helper.id}`,
-            type: 'helper',
-            latitude: helper.latitude || 0,
-            longitude: helper.longitude || 0,
-            data: helper,
-          });
-        });
       }
 
       // Add responder markers (only those with valid locations)
@@ -1332,7 +1336,6 @@ const AdminDashboard: React.FC = () => {
         responders: newMarkers.filter(m => m.type === 'responder').length,
         admin: newMarkers.filter(m => m.type === 'admin').length,
         users: newMarkers.filter(m => m.type === 'user').length,
-        helpers: newMarkers.filter(m => m.type === 'helper').length,
         hospitals: newMarkers.filter(m => m.type === 'hospital').length,
       });
 
@@ -1341,13 +1344,13 @@ const AdminDashboard: React.FC = () => {
       console.error('Error creating markers:', error);
       return [];
     }
-  }, [activeEvents, helpers, responders, hospitals, customMarkers, mapFilters, userLocation, setSelectedSOSEvent]);
+  }, [activeEvents, responders, hospitals, customMarkers, mapFilters, userLocation, setSelectedSOSEvent]);
 
   // ✅ REMOVED: Old marker update useEffect - now using memoized markers above
   // Markers are now computed via useMemo for better performance
 
-  // Create separate routes with ETA between Admin, User, Responder, and Helper
-  // Routes: Admin ↔ User, User ↔ Responder, Responder ↔ Admin, User ↔ Helper, Helper ↔ Admin, Helper ↔ Responder
+  // Create separate routes with ETA between Admin, User, and Responder
+  // Routes: Admin ↔ User, User ↔ Responder, Responder ↔ Admin
   // Uses MapMyIndia Directions API with traffic, ETA, etc.
   const calculateRoutes = useCallback(async (): Promise<void> => {
     // Early return if route calculation is disabled
@@ -1392,17 +1395,6 @@ const AdminDashboard: React.FC = () => {
             if (assignedResponder && assignedResponder.latitude && assignedResponder.longitude) {
               responderLocation = [assignedResponder.latitude, assignedResponder.longitude];
               responderName = assignedResponder.name || 'Responder';
-            }
-          }
-          
-          // Find assigned helper location
-          let helperLocation: [number, number] | null = null;
-          let helperName = 'Helper';
-          if (event.assigned_helper_id) {
-            const assignedHelper = helpers.find(h => h.id === event.assigned_helper_id);
-            if (assignedHelper && assignedHelper.latitude && assignedHelper.longitude) {
-              helperLocation = [assignedHelper.latitude, assignedHelper.longitude];
-              helperName = assignedHelper.name || 'Helper';
             }
           }
           
@@ -1459,112 +1451,59 @@ const AdminDashboard: React.FC = () => {
             });
           }
           
-          // Route 4: User ↔ Helper (if helper exists)
-          if (helperLocation) {
-            routePairs.push({
-              from: userLocationPoint,
-              to: helperLocation,
-              fromLabel: userName,
-              toLabel: helperName,
-              color: '#f59e0b', // Amber/Orange for User-Helper route
-              routeId: `route-user-helper-${event.id}`
-            });
-          }
           
-          // Route 5: Helper ↔ Admin (if both helper and admin exist)
-          if (helperLocation && adminLocation) {
-            routePairs.push({
-              from: helperLocation,
-              to: adminLocation,
-              fromLabel: helperName,
-              toLabel: 'Admin',
-              color: '#8b5cf6', // Purple for Helper-Admin route
-              routeId: `route-helper-admin-${event.id}`
-            });
-          }
-          
-          // Route 6: Helper ↔ Responder (if both helper and responder exist)
-          if (helperLocation && responderLocation) {
-            routePairs.push({
-              from: helperLocation,
-              to: responderLocation,
-              fromLabel: helperName,
-              toLabel: responderName,
-              color: '#ec4899', // Pink for Helper-Responder route
-              routeId: `route-helper-responder-${event.id}`
-            });
-          }
-          
-          // Calculate route for each pair using MapMyIndia Directions API
+          // Calculate route for each pair using Haversine formula (FREE - no API costs)
           for (const pair of routePairs) {
             try {
-              // Use MapMyIndia Directions API with all features
-              const routeResult = await MapMyIndiaApiService.getDirections(
-                pair.from,
-                pair.to,
-                [], // waypoints
-                {
-                  alternatives: false, // Get best route only
-                  geometries: 'polyline', // Get route geometry as polyline (will be decoded by service)
-                  overview: 'full', // Full route details
-                  steps: true, // Include turn-by-turn instructions
-                  withTraffic: true, // Include traffic data, ETA, and traffic alerts
-                  vehicle: 'car' // Vehicle type
-                }
-              ).catch((routeError) => {
-                // Handle route calculation errors silently - MapMyIndia API/proxy may not be available
-                // This is expected in development if proxy is not deployed
-                // Don't log to avoid console spam
-                return null; // Return null to indicate failure
+              // Use Haversine formula for distance and ETA (FREE)
+              const { calculateDistanceAndETA, generateStraightLineRoute } = await import('@/lib/utils/haversine');
+              
+              const { distance, eta } = calculateDistanceAndETA(
+                { lat: pair.from[0], lng: pair.from[1] },
+                { lat: pair.to[0], lng: pair.to[1] },
+                35 // Average city speed in km/h
+              );
+              
+              // Generate straight-line route for visualization
+              const coords = generateStraightLineRoute(
+                { lat: pair.from[0], lng: pair.from[1] },
+                { lat: pair.to[0], lng: pair.to[1] },
+                20 // Number of intermediate points
+              );
+              
+              const duration = eta; // ETA in seconds
+              
+              // Calculate ETA (current time + duration)
+              const now = new Date();
+              const etaDate = new Date(now.getTime() + duration * 1000);
+              const etaString = etaDate.toLocaleTimeString('en-US', { 
+                hour: '2-digit', 
+                minute: '2-digit',
+                hour12: true 
               });
               
-              // Skip if route calculation failed
-              if (!routeResult) {
-                continue;
-              }
-              
-              // Extract coordinates from the route
-              if (routeResult.routes && routeResult.routes.length > 0) {
-                const route = routeResult.routes[0];
-
-                if (route.geometry && route.geometry.coordinates && Array.isArray(route.geometry.coordinates) && route.geometry.coordinates.length >= 10) {
-                  const coords = route.geometry.coordinates as [number, number][];
-                  const distance = route.distance || 0;
-                  const duration = route.duration || 0;
-                  
-                  // Calculate ETA (current time + duration)
-                  const now = new Date();
-                  const etaDate = new Date(now.getTime() + duration * 1000);
-                  const etaString = etaDate.toLocaleTimeString('en-US', { 
-                    hour: '2-digit', 
-                    minute: '2-digit',
-                    hour12: true 
-                  });
-                  
-                  // Only create route if we have valid route data
-                  if (distance > 0 && duration > 0) {
-                    newRoutes.push({
-                      id: pair.routeId,
-                      coordinates: coords, // Road-following coordinates from Directions API
-                      color: pair.color === '#3b82f6' ? '#4285F4' : pair.color, // Use Google Maps blue for Admin-User routes
-                      weight: 8, // Thick and clearly visible
-                      opacity: 1.0, // Full opacity for clear visibility
+              // Only create route if we have valid route data
+              if (distance > 0 && duration > 0) {
+                newRoutes.push({
+                  id: pair.routeId,
+                  coordinates: coords, // Coordinates from Haversine calculation
+                  color: pair.color === '#3b82f6' ? '#4285F4' : pair.color, // Use Google Maps blue for Admin-User routes
+                  weight: 8, // Thick and clearly visible
+                  opacity: 1.0, // Full opacity for clear visibility
+                  distance: distance,
+                  duration: duration,
+                  eta: etaString,
+                  routeInfo: {
+                    distance: distance,
+                    duration: duration,
+                    segments: [{
                       distance: distance,
                       duration: duration,
-                      eta: etaString,
-                      routeInfo: {
-                        distance: distance,
-                        duration: duration,
-                        segments: [{
-                          distance: distance,
-                          duration: duration,
-                          from: pair.fromLabel,
-                          to: pair.toLabel
-                        }]
-                      }
-                    });
+                      from: pair.fromLabel,
+                      to: pair.toLabel
+                    }]
                   }
-                }
+                });
               }
             } catch (error) {
               // Handle route calculation errors silently - MapMyIndia API/proxy may not be available
@@ -1578,7 +1517,7 @@ const AdminDashboard: React.FC = () => {
       
       setRoutes(newRoutes);
       // Suppress logging to avoid console spam - routes are calculated silently
-    }, [sosEvents, responders, helpers, userLocation]);
+    }, [sosEvents, responders, userLocation]);
 
   // Debounce route calculations to prevent excessive API calls
   const routeCalculationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -1678,7 +1617,7 @@ const AdminDashboard: React.FC = () => {
         clearTimeout(routeCalculationTimeoutRef.current);
       }
     };
-  }, [sosEvents, responders, helpers, userLocation]);
+  }, [sosEvents, responders, userLocation]);
 
   // Calculate system uptime percentage (simplified - based on connection status)
   const calculateSystemUptime = (): number => {
@@ -1696,7 +1635,7 @@ const AdminDashboard: React.FC = () => {
     }
   };
 
-  const updateStats = (events: SOSEvent[], helpers: Helper[], responders: Responder[]) => {
+  const updateStats = (events: SOSEvent[], responders: Responder[]) => {
     // Filter for truly active events only (case-insensitive check)
     const activeEvents = events.filter(e => {
       if (!e || !e.status) return false;
@@ -1761,8 +1700,6 @@ const AdminDashboard: React.FC = () => {
       
       return {
         activeSOS: activeEvents.length,
-        totalHelpers: helpers.length,
-        availableHelpers: helpers.filter(h => h?.status === 'available').length,
         totalResponders: responders.length,
         availableResponders: responders.filter(r => r?.status === 'available').length,
         // Enhanced metrics
@@ -2264,7 +2201,6 @@ const AdminDashboard: React.FC = () => {
                 device_info: newAlert.device_info || null,
                 app_version: newAlert.app_version || null,
                 created_at: newAlert.triggered_at || newAlert.created_at || new Date().toISOString(),
-                assigned_helper_id: newAlert.assigned_helper_id || null,
                 assigned_responder_id: newAlert.assigned_responder_id || null,
               };
 
@@ -2373,7 +2309,6 @@ const AdminDashboard: React.FC = () => {
                   device_info: updatedAlert.device_info || null,
                   app_version: updatedAlert.app_version || null,
                   created_at: updatedAlert.triggered_at || updatedAlert.created_at || new Date().toISOString(),
-                  assigned_helper_id: updatedAlert.assigned_helper_id || null,
                   assigned_responder_id: updatedAlert.assigned_responder_id || null,
                   user: updatedAlert.user || undefined,
                 };
@@ -2570,7 +2505,6 @@ const AdminDashboard: React.FC = () => {
     console.log(`  - Active SOS Events: ${sosEvents.filter(e => e.status === 'active').length}`);
     console.log(`  - Total SOS Events: ${sosEvents.length}`);
     console.log(`  - Responders: ${responders.length}`);
-    console.log(`  - Helpers: ${helpers.length}`);
     console.log(`  - Hospitals: ${hospitals.length}`);
     console.log(`  - Markers: ${markers.length}`);
     console.log(`  - Custom Markers: ${customMarkers.length}`);
@@ -2760,28 +2694,25 @@ const AdminDashboard: React.FC = () => {
           console.log(`   User: (${userLocationPoint[0]}, ${userLocationPoint[1]})`);
           console.log(`   Responder: ${responderLocation ? `(${responderLocation[0]}, ${responderLocation[1]})` : 'Not found'}`);
           
-          // ROUTE 1: Admin → User
+          // ROUTE 1: Admin → User (FREE - Haversine calculation)
           try {
-            console.log(`🔍 Route 1: Admin → User`);
-            const routeAdminUser = await MapMyIndiaApiService.getDirections(
-              adminLocation,
-              userLocationPoint,
-              [],
-              {
-                alternatives: false,
-                geometries: 'polyline',
-                overview: 'full',
-                steps: true,
-                withTraffic: true,
-                vehicle: 'car'
-              }
-            ).catch(() => null);
+            console.log(`🔍 Route 1: Admin → User (Haversine)`);
+            const { calculateDistanceAndETA, generateStraightLineRoute } = await import('@/lib/utils/haversine');
             
-            if (routeAdminUser?.routes?.[0]) {
-              const route = routeAdminUser.routes[0];
-              const coords = route.geometry.coordinates as [number, number][];
-              const distance = route.distance || 0;
-              const duration = route.duration || 0;
+            const { distance, eta } = calculateDistanceAndETA(
+              { lat: adminLocation[0], lng: adminLocation[1] },
+              { lat: userLocationPoint[0], lng: userLocationPoint[1] },
+              35 // Average city speed
+            );
+            
+            const coords = generateStraightLineRoute(
+              { lat: adminLocation[0], lng: adminLocation[1] },
+              { lat: userLocationPoint[0], lng: userLocationPoint[1] }
+            );
+            
+            const duration = eta; // ETA in seconds
+            
+            if (coords.length >= 2 && distance > 0 && duration > 0) {
               
               if (coords.length >= 2 && distance > 0 && duration > 0) {
                 const now = new Date();
@@ -2820,29 +2751,26 @@ const AdminDashboard: React.FC = () => {
             console.warn(`⚠️ Failed to calculate Admin → User route`);
           }
           
-          // ROUTE 2: User → Responder (if responder exists)
+          // ROUTE 2: User → Responder (if responder exists) (FREE - Haversine calculation)
           if (responderLocation) {
             try {
-              console.log(`🔍 Route 2: User → Responder`);
-              const routeUserResponder = await MapMyIndiaApiService.getDirections(
-                userLocationPoint,
-                responderLocation,
-                [],
-                {
-                  alternatives: false,
-                  geometries: 'polyline',
-                  overview: 'full',
-                  steps: true,
-                  withTraffic: true,
-                  vehicle: 'car'
-                }
-              ).catch(() => null);
+              console.log(`🔍 Route 2: User → Responder (Haversine)`);
+              const { calculateDistanceAndETA, generateStraightLineRoute } = await import('@/lib/utils/haversine');
               
-              if (routeUserResponder?.routes?.[0]) {
-                const route = routeUserResponder.routes[0];
-                const coords = route.geometry.coordinates as [number, number][];
-                const distance = route.distance || 0;
-                const duration = route.duration || 0;
+              const { distance, eta } = calculateDistanceAndETA(
+                { lat: userLocationPoint[0], lng: userLocationPoint[1] },
+                { lat: responderLocation[0], lng: responderLocation[1] },
+                35 // Average city speed
+              );
+              
+              const coords = generateStraightLineRoute(
+                { lat: userLocationPoint[0], lng: userLocationPoint[1] },
+                { lat: responderLocation[0], lng: responderLocation[1] }
+              );
+              
+              const duration = eta; // ETA in seconds
+              
+              if (coords.length >= 2 && distance > 0 && duration > 0) {
                 
                 if (coords.length >= 2 && distance > 0 && duration > 0) {
                   const now = new Date();
@@ -2881,28 +2809,25 @@ const AdminDashboard: React.FC = () => {
               console.warn(`⚠️ Failed to calculate User → Responder route`);
             }
             
-            // ROUTE 3: Responder → Admin (complete the loop)
+            // ROUTE 3: Responder → Admin (complete the loop) (FREE - Haversine calculation)
             try {
-              console.log(`🔍 Route 3: Responder → Admin`);
-              const routeResponderAdmin = await MapMyIndiaApiService.getDirections(
-                responderLocation,
-                adminLocation,
-                [],
-                {
-                  alternatives: false,
-                  geometries: 'polyline',
-                  overview: 'full',
-                  steps: true,
-                  withTraffic: true,
-                  vehicle: 'car'
-                }
-              ).catch(() => null);
+              console.log(`🔍 Route 3: Responder → Admin (Haversine)`);
+              const { calculateDistanceAndETA, generateStraightLineRoute } = await import('@/lib/utils/haversine');
               
-              if (routeResponderAdmin?.routes?.[0]) {
-                const route = routeResponderAdmin.routes[0];
-                const coords = route.geometry.coordinates as [number, number][];
-                const distance = route.distance || 0;
-                const duration = route.duration || 0;
+              const { distance, eta } = calculateDistanceAndETA(
+                { lat: responderLocation[0], lng: responderLocation[1] },
+                { lat: adminLocation[0], lng: adminLocation[1] },
+                35 // Average city speed
+              );
+              
+              const coords = generateStraightLineRoute(
+                { lat: responderLocation[0], lng: responderLocation[1] },
+                { lat: adminLocation[0], lng: adminLocation[1] }
+              );
+              
+              const duration = eta; // ETA in seconds
+              
+              if (coords.length >= 2 && distance > 0 && duration > 0) {
                 
                 if (coords.length >= 2 && distance > 0 && duration > 0) {
                   const now = new Date();
@@ -3150,7 +3075,6 @@ const AdminDashboard: React.FC = () => {
                 description: status.description || e.description,
                 updated_at: status.updated_at || e.updated_at,
                 resolved_at: status.resolved_at || e.resolved_at,
-                assigned_helper_id: status.assigned_helper_id || e.assigned_helper_id,
                 assigned_responder_id: status.assigned_responder_id || e.assigned_responder_id
               }
             : e
@@ -3360,7 +3284,6 @@ const AdminDashboard: React.FC = () => {
         device_info: alert.device_info || null,
         app_version: alert.app_version || null,
         created_at: alert.triggered_at || new Date().toISOString(),
-        assigned_helper_id: alert.assigned_helper_id || null,
         assigned_responder_id: alert.assigned_responder_id || null,
       }));
       setSosEvents(convertedEvents);
@@ -3591,10 +3514,10 @@ const AdminDashboard: React.FC = () => {
           {/* Left Sidebar - 2 columns */}
           <div className="col-span-2 flex flex-col space-y-1 h-full min-h-0">
             
-            {/* HELPERS & RESPONDERS Panel - Equal height with Command & Control */}
+            {/* RESPONDERS Panel - Equal height with Command & Control */}
             <Card className="bg-black/50 border-cyan-400/50 flex-1 min-h-0 flex flex-col">
               <CardHeader className="pb-1 flex-shrink-0">
-                <CardTitle className="text-cyan-300 text-sm font-medium">HELPERS & RESPONDERS</CardTitle>
+                <CardTitle className="text-cyan-300 text-sm font-medium">RESPONDERS</CardTitle>
               </CardHeader>
               <CardContent className="space-y-2 flex-1 overflow-y-auto min-h-0">
                 <div className="text-xs text-gray-400 space-y-1">
@@ -3612,18 +3535,79 @@ const AdminDashboard: React.FC = () => {
                 <div className="space-y-2 pt-1 border-t border-gray-700">
                   <div className="text-xs text-gray-400">
                     <div className="font-medium mb-1">ACTIVE RESPONDERS</div>
-                    <div className="text-gray-500">{responders.filter(r => r?.status === 'available').length} available</div>
-                </div>
+                    <div className="text-gray-500">{responders.filter(r => r?.status === 'available' || r?.is_available).length} available</div>
+                  </div>
 
-                  <div className="text-xs text-gray-400">
-                    <div className="font-medium mb-1">ALL HELPERS</div>
-                    <div className="text-gray-500">{helpers.filter(h => h?.status === 'available').length} available</div>
+                  {/* Available Responders List */}
+                  <div className="space-y-2 pt-2 max-h-[300px] overflow-y-auto">
+                    {responders
+                      .filter(r => r?.status === 'available' || r?.is_available)
+                      .slice(0, 10) // Limit to 10 for performance
+                      .map((responder) => (
+                        <div 
+                          key={responder.id} 
+                          className="p-2 bg-gray-800/30 rounded border border-gray-700/50 hover:border-cyan-400/50 transition-colors"
+                        >
+                          <div className="flex items-start justify-between mb-1">
+                            <div className="flex items-center gap-1.5">
+                              <User className="w-3 h-3 text-cyan-400" />
+                              <span className="text-xs font-medium text-white">
+                                {responder.name || responder.organization_name || 'Unknown Responder'}
+                              </span>
+                            </div>
+                            <Badge 
+                              variant="outline" 
+                              className="text-[10px] px-1.5 py-0 border-green-500/50 text-green-400"
+                            >
+                              Available
+                            </Badge>
+                          </div>
+                          
+                          {responder.organization || responder.organization_name ? (
+                            <div className="text-[10px] text-gray-400 mb-1 flex items-center gap-1">
+                              <Shield className="w-2.5 h-2.5" />
+                              {responder.organization || responder.organization_name}
+                            </div>
+                          ) : null}
+                          
+                          {responder.vehicle_type ? (
+                            <div className="text-[10px] text-gray-500 mb-1 capitalize">
+                              Vehicle: {responder.vehicle_type}
+                            </div>
+                          ) : null}
+                          
+                          {responder.phone ? (
+                            <div className="text-[10px] text-gray-500 flex items-center gap-1">
+                              <Phone className="w-2.5 h-2.5" />
+                              {responder.phone}
+                            </div>
+                          ) : null}
+                          
+                          {responder.badge_number ? (
+                            <div className="text-[10px] text-gray-500 mt-1">
+                              Badge: {responder.badge_number}
+                            </div>
+                          ) : null}
+                        </div>
+                      ))}
+                    
+                    {responders.filter(r => r?.status === 'available' || r?.is_available).length === 0 && (
+                      <div className="text-xs text-gray-500 text-center py-4">
+                        No available responders at this time
+                      </div>
+                    )}
+                    
+                    {responders.filter(r => r?.status === 'available' || r?.is_available).length > 10 && (
+                      <div className="text-xs text-gray-500 text-center py-2">
+                        +{responders.filter(r => r?.status === 'available' || r?.is_available).length - 10} more responders
+                      </div>
+                    )}
                   </div>
                 </div>
               </CardContent>
             </Card>
 
-            {/* COMMAND & CONTROL Panel - Equal height with Helpers & Responders */}
+            {/* COMMAND & CONTROL Panel - Equal height with Responders */}
             <Card className="bg-black/50 border-cyan-400/50 flex-1 min-h-0 flex flex-col">
               <CardHeader className="pb-1 flex-shrink-0">
                 <CardTitle className="text-cyan-300 text-sm font-medium">COMMAND & CONTROL</CardTitle>
@@ -3919,104 +3903,116 @@ const AdminDashboard: React.FC = () => {
 
             {activeTab === 'realtime-sos' && (
                 <div className="h-full overflow-hidden">
-                  <Suspense fallback={
-                    <div className="flex items-center justify-center h-full">
-                      <div className="flex items-center gap-2 text-white">
-                        <RefreshCw className="w-6 h-6 animate-spin" />
-                        <span>Loading Realtime SOS Dashboard...</span>
+                  <SectionErrorBoundary section="Real-time SOS Dashboard">
+                    <Suspense fallback={
+                      <div className="flex items-center justify-center h-full">
+                        <div className="flex items-center gap-2 text-white">
+                          <RefreshCw className="w-6 h-6 animate-spin" />
+                          <span>Loading Realtime SOS Dashboard...</span>
+                        </div>
                       </div>
-                    </div>
-                  }>
-                    <RealtimeSOSDashboard 
-                      onSOSTrigger={handleSOSTrigger}
-                      onMapFocus={handleMapFocus}
-                      onViewStream={handleViewStream}
-                      onCallUser={handleCallUser}
-                      onResolveEvent={handleResolveEvent}
-                    />
-                  </Suspense>
+                    }>
+                      <RealtimeSOSDashboard 
+                        onSOSTrigger={handleSOSTrigger}
+                        onMapFocus={handleMapFocus}
+                        onViewStream={handleViewStream}
+                        onCallUser={handleCallUser}
+                        onResolveEvent={handleResolveEvent}
+                      />
+                    </Suspense>
+                  </SectionErrorBoundary>
                 </div>
               )}
 
             {activeTab === 'webrtc-player' && (
                 <div className="h-full overflow-hidden">
-                  <Suspense fallback={
-                    <div className="flex items-center justify-center h-full">
-                      <div className="flex items-center gap-2 text-white">
-                        <RefreshCw className="w-6 h-6 animate-spin" />
-                        <span>Loading WebRTC Player Dashboard...</span>
+                  <SectionErrorBoundary section="WebRTC Player Dashboard">
+                    <Suspense fallback={
+                      <div className="flex items-center justify-center h-full">
+                        <div className="flex items-center gap-2 text-white">
+                          <RefreshCw className="w-6 h-6 animate-spin" />
+                          <span>Loading WebRTC Player Dashboard...</span>
+                        </div>
                       </div>
-                    </div>
-                  }>
-                    <WebRTCPlayerDashboard 
-                      streamUrl={streamUrl}
-                      isStreaming={isStreaming}
-                      selectedEvent={selectedEventForStream}
-                    />
-                  </Suspense>
+                    }>
+                      <WebRTCPlayerDashboard 
+                        streamUrl={streamUrl}
+                        isStreaming={isStreaming}
+                        selectedEvent={selectedEventForStream}
+                      />
+                    </Suspense>
+                  </SectionErrorBoundary>
                 </div>
               )}
 
             {activeTab === 'sos-history' && (
                 <div className="h-full overflow-hidden">
-                  <Suspense fallback={
-                    <div className="flex items-center justify-center h-full">
-                      <div className="flex items-center gap-2 text-white">
-                        <RefreshCw className="w-6 h-6 animate-spin" />
-                        <span>Loading SOS History Dashboard...</span>
+                  <SectionErrorBoundary section="SOS History Dashboard">
+                    <Suspense fallback={
+                      <div className="flex items-center justify-center h-full">
+                        <div className="flex items-center gap-2 text-white">
+                          <RefreshCw className="w-6 h-6 animate-spin" />
+                          <span>Loading SOS History Dashboard...</span>
+                        </div>
                       </div>
-                    </div>
-                  }>
-                    <SOSHistoryDashboard onMapFocus={handleMapFocus} />
-                  </Suspense>
+                    }>
+                      <SOSHistoryDashboard onMapFocus={handleMapFocus} />
+                    </Suspense>
+                  </SectionErrorBoundary>
                 </div>
               )}
 
             {activeTab === 'sos-report' && (
                 <div className="h-full overflow-hidden">
-                  <Suspense fallback={
-                    <div className="flex items-center justify-center h-full">
-                      <div className="flex items-center gap-2 text-white">
-                        <RefreshCw className="w-6 h-6 animate-spin" />
-                        <span>Loading SOS Report Dashboard...</span>
+                  <SectionErrorBoundary section="SOS Report Dashboard">
+                    <Suspense fallback={
+                      <div className="flex items-center justify-center h-full">
+                        <div className="flex items-center gap-2 text-white">
+                          <RefreshCw className="w-6 h-6 animate-spin" />
+                          <span>Loading SOS Report Dashboard...</span>
+                        </div>
                       </div>
-                    </div>
-                  }>
-                    <SOSReportDashboard />
-                  </Suspense>
+                    }>
+                      <SOSReportDashboard />
+                    </Suspense>
+                  </SectionErrorBoundary>
                 </div>
               )}
 
             {activeTab === 'debug-dashboard' && (
                 <div className="h-full overflow-hidden">
-                  <Suspense fallback={
-                    <div className="flex items-center justify-center h-full">
-                      <div className="flex items-center gap-2 text-white">
-                        <RefreshCw className="w-6 h-6 animate-spin" />
-                        <span>Loading Debug Dashboard...</span>
+                  <SectionErrorBoundary section="Debug Dashboard">
+                    <Suspense fallback={
+                      <div className="flex items-center justify-center h-full">
+                        <div className="flex items-center gap-2 text-white">
+                          <RefreshCw className="w-6 h-6 animate-spin" />
+                          <span>Loading Debug Dashboard...</span>
+                        </div>
                       </div>
-                    </div>
-                  }>
-                    <DebugDashboard />
-                  </Suspense>
+                    }>
+                      <DebugDashboard />
+                    </Suspense>
+                  </SectionErrorBoundary>
                 </div>
               )}
 
             {activeTab === 'emergency-mission' && (
                 <div className="h-full overflow-hidden">
-                  <Suspense fallback={
-                    <div className="flex items-center justify-center h-full">
-                      <div className="flex items-center gap-2 text-white">
-                        <RefreshCw className="w-6 h-6 animate-spin" />
-                        <span>Loading Emergency Mission Dashboard...</span>
+                  <SectionErrorBoundary section="Emergency Mission Dashboard">
+                    <Suspense fallback={
+                      <div className="flex items-center justify-center h-full">
+                        <div className="flex items-center gap-2 text-white">
+                          <RefreshCw className="w-6 h-6 animate-spin" />
+                          <span>Loading Emergency Mission Dashboard...</span>
+                        </div>
                       </div>
-                    </div>
-                  }>
-                    <EmergencyMissionDashboard 
-                      onMapFocus={handleMapFocus}
-                      onSOSSelect={(event) => setSelectedSOSEvent(event)}
-                    />
-                  </Suspense>
+                    }>
+                      <EmergencyMissionDashboard 
+                        onMapFocus={handleMapFocus}
+                        onSOSSelect={(event) => setSelectedSOSEvent(event)}
+                      />
+                    </Suspense>
+                  </SectionErrorBoundary>
                 </div>
               )}
           </div>

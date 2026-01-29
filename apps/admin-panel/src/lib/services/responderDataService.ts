@@ -29,6 +29,17 @@ export interface ResponderProfile {
   total_responses?: number;
   created_at?: string;
   updated_at?: string;
+  // User data from users table
+  name?: string;
+  phone?: string;
+  phone_number?: string;
+  email?: string;
+  full_name?: string;
+  first_name?: string;
+  last_name?: string;
+  avatar_url?: string;
+  is_verified?: boolean;
+  is_active?: boolean;
 }
 
 export interface ResponderWithLocation extends ResponderProfile {
@@ -84,6 +95,7 @@ export async function getResponderLiveLocations(): Promise<{
 
 /**
  * Get responder profiles from responders table
+ * Joins with users table to get user data (name, phone, email, etc.)
  * Filters by verified status and availability
  */
 export async function getResponderProfiles(filters?: {
@@ -98,7 +110,33 @@ export async function getResponderProfiles(filters?: {
   try {
     let query = supabase
       .from('responders')
-      .select('id, user_id, organization_name, badge_number, vehicle_type, is_available, is_on_duty, verification_status, rating, total_responses, created_at, updated_at')
+      .select(`
+        id, 
+        user_id, 
+        organization_name, 
+        badge_number, 
+        vehicle_type, 
+        is_available, 
+        is_on_duty, 
+        verification_status, 
+        rating, 
+        total_responses, 
+        created_at, 
+        updated_at,
+        users:user_id (
+          id,
+          name,
+          phone,
+          phone_number,
+          email,
+          full_name,
+          first_name,
+          last_name,
+          avatar_url,
+          is_verified,
+          is_active
+        )
+      `)
       .order('created_at', { ascending: false });
 
     if (filters?.verification_status) {
@@ -128,20 +166,34 @@ export async function getResponderProfiles(filters?: {
     }
 
     return {
-      data: (data || []).map((r) => ({
-        id: r.id,
-        user_id: r.user_id,
-        organization_name: r.organization_name || null,
-        badge_number: r.badge_number || null,
-        vehicle_type: r.vehicle_type || null,
-        is_available: r.is_available ?? false,
-        is_on_duty: r.is_on_duty ?? false,
-        verification_status: r.verification_status || 'pending',
-        rating: r.rating || null,
-        total_responses: r.total_responses || 0,
-        created_at: r.created_at,
-        updated_at: r.updated_at,
-      })),
+      data: (data || []).map((r) => {
+        const user = Array.isArray(r.users) ? r.users[0] : r.users;
+        return {
+          id: r.id,
+          user_id: r.user_id,
+          organization_name: r.organization_name || null,
+          badge_number: r.badge_number || null,
+          vehicle_type: r.vehicle_type || null,
+          is_available: r.is_available ?? false,
+          is_on_duty: r.is_on_duty ?? false,
+          verification_status: r.verification_status || 'pending',
+          rating: r.rating || null,
+          total_responses: r.total_responses || 0,
+          created_at: r.created_at,
+          updated_at: r.updated_at,
+          // User data from users table
+          name: user?.name || user?.full_name || null,
+          phone: user?.phone || user?.phone_number || null,
+          phone_number: user?.phone_number || user?.phone || null,
+          email: user?.email || null,
+          full_name: user?.full_name || null,
+          first_name: user?.first_name || null,
+          last_name: user?.last_name || null,
+          avatar_url: user?.avatar_url || null,
+          is_verified: user?.is_verified ?? null,
+          is_active: user?.is_active ?? null,
+        };
+      }),
       error: null,
     };
   } catch (error) {
@@ -169,10 +221,36 @@ export async function getRespondersWithLocations(filters?: {
     const cutoffTime = new Date();
     cutoffTime.setMinutes(cutoffTime.getMinutes() - minAge);
 
-    // First, get all verified responders
+    // First, get all verified responders with user data
     const { data: responders, error: respondersError } = await supabase
       .from('responders')
-      .select('id, user_id, organization_name, badge_number, vehicle_type, is_available, is_on_duty, verification_status, rating, total_responses, created_at, updated_at')
+      .select(`
+        id, 
+        user_id, 
+        organization_name, 
+        badge_number, 
+        vehicle_type, 
+        is_available, 
+        is_on_duty, 
+        verification_status, 
+        rating, 
+        total_responses, 
+        created_at, 
+        updated_at,
+        users:user_id (
+          id,
+          name,
+          phone,
+          phone_number,
+          email,
+          full_name,
+          first_name,
+          last_name,
+          avatar_url,
+          is_verified,
+          is_active
+        )
+      `)
       .eq('verification_status', 'verified');
 
     if (respondersError) {
@@ -239,24 +317,27 @@ export async function getRespondersWithLocations(filters?: {
       });
     });
 
-    // Combine responders with locations
+    // Combine responders with locations and user data
     const respondersWithLocations: ResponderWithLocation[] = filteredResponders
-      .map((responder) => {
+      .map((responder): ResponderWithLocation | null => {
         const location = locationMap.get(responder.user_id);
         if (!location) {
           return null; // Skip responders without recent location
         }
 
-        return {
+        // Extract user data (handle both array and object formats)
+        const user = Array.isArray(responder.users) ? responder.users[0] : responder.users;
+
+        const result: ResponderWithLocation = {
           id: responder.id,
           user_id: responder.user_id,
-          organization_name: responder.organization_name || null,
-          badge_number: responder.badge_number || null,
-          vehicle_type: responder.vehicle_type || null,
+          organization_name: responder.organization_name || undefined,
+          badge_number: responder.badge_number || undefined,
+          vehicle_type: responder.vehicle_type || undefined,
           is_available: responder.is_available ?? false,
           is_on_duty: responder.is_on_duty ?? false,
           verification_status: responder.verification_status || 'verified',
-          rating: responder.rating || null,
+          rating: responder.rating || undefined,
           total_responses: responder.total_responses || 0,
           created_at: responder.created_at,
           updated_at: responder.updated_at,
@@ -266,7 +347,20 @@ export async function getRespondersWithLocations(filters?: {
           accuracy: location.accuracy,
           speed: location.speed,
           heading: location.heading,
+          // User data from users table
+          name: user?.name || user?.full_name || undefined,
+          phone: user?.phone || user?.phone_number || undefined,
+          phone_number: user?.phone_number || user?.phone || undefined,
+          email: user?.email || undefined,
+          full_name: user?.full_name || undefined,
+          first_name: user?.first_name || undefined,
+          last_name: user?.last_name || undefined,
+          avatar_url: user?.avatar_url || undefined,
+          is_verified: user?.is_verified ?? undefined,
+          is_active: user?.is_active ?? undefined,
         };
+        
+        return result;
       })
       .filter((r): r is ResponderWithLocation => r !== null);
 
@@ -378,10 +472,25 @@ export async function getResponderById(userId: string): Promise<{
   error: any;
 }> {
   try {
-    // Get responder profile
+    // Get responder profile with user data
     const { data: responder, error: responderError } = await supabase
       .from('responders')
-      .select('*')
+      .select(`
+        *,
+        users:user_id (
+          id,
+          name,
+          phone,
+          phone_number,
+          email,
+          full_name,
+          first_name,
+          last_name,
+          avatar_url,
+          is_verified,
+          is_active
+        )
+      `)
       .eq('user_id', userId)
       .single();
 
@@ -398,6 +507,9 @@ export async function getResponderById(userId: string): Promise<{
       .order('updated_at', { ascending: false })
       .limit(1)
       .single();
+
+    // Extract user data (handle both array and object formats)
+    const user = Array.isArray(responder.users) ? responder.users[0] : responder.users;
 
     const result: ResponderWithLocation = {
       id: responder.id,
@@ -418,6 +530,17 @@ export async function getResponderById(userId: string): Promise<{
       accuracy: location?.accuracy,
       speed: location?.speed,
       heading: location?.heading,
+      // User data from users table
+      name: user?.name || user?.full_name || null,
+      phone: user?.phone || user?.phone_number || null,
+      phone_number: user?.phone_number || user?.phone || null,
+      email: user?.email || null,
+      full_name: user?.full_name || null,
+      first_name: user?.first_name || null,
+      last_name: user?.last_name || null,
+      avatar_url: user?.avatar_url || null,
+      is_verified: user?.is_verified ?? null,
+      is_active: user?.is_active ?? null,
     };
 
     return { data: result, error: locationError };

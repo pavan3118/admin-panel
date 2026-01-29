@@ -6,10 +6,10 @@ import "./index.css";
 import { addSecurityHeaders } from "./utils/csp";
 import { supabase } from "./lib/supabase";
 
-// Expose Supabase client to window for console diagnostic scripts
-if (typeof window !== 'undefined') {
+// Expose Supabase client to window for console diagnostic scripts (development only)
+if (typeof window !== 'undefined' && import.meta.env.DEV) {
   (window as any).supabase = supabase;
-  console.log('💡 Supabase client exposed to window.supabase for diagnostic scripts');
+  console.log('💡 [DEV] Supabase client exposed to window.supabase for diagnostic scripts');
 }
 
 // Initialize security measures only in production

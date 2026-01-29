@@ -76,11 +76,6 @@ export interface SOSEvent {
     displayName?: string;
     displayPhone?: string;
   };
-  assigned_helper?: {
-    id: string;
-    name: string;
-    phone: string;
-  };
   assigned_responder?: {
     id: string;
     name: string;
@@ -89,29 +84,7 @@ export interface SOSEvent {
   };
   media?: Media[];
   // Legacy fields for backward compatibility
-  assigned_helper_id?: string | null;
   assigned_responder_id?: string | null;
-}
-
-export interface Helper {
-  id: string;
-  user_id: string;
-  name: string;
-  phone: string;
-  latitude: number;
-  longitude: number;
-  status: HelperStatus;
-  emergency_types: EmergencyType[];
-  max_distance: number;
-  rating: number;
-  total_helps: number;
-  is_verified: boolean;
-  created_at: string;
-  updated_at: string;
-  user?: {
-    email: string;
-    avatar_url: string | null;
-  };
 }
 
 export interface Responder {
@@ -207,16 +180,6 @@ export interface SOSEventStats {
   avgResolutionTime: number;
 }
 
-export interface HelperStats {
-  total: number;
-  available: number;
-  busy: number;
-  offline: number;
-  verified: number;
-  avgRating: number;
-  totalHelps: number;
-}
-
 export interface ResponderStats {
   total: number;
   available: number;
@@ -228,10 +191,10 @@ export interface ResponderStats {
 
 export interface MapMarker {
   id: string;
-  type: 'sos' | 'helper' | 'responder' | 'hospital' | 'user';
+  type: 'sos' | 'responder' | 'hospital' | 'user';
   latitude: number;
   longitude: number;
-  data: SOSEvent | Helper | Responder | Hospital | Location;
+  data: SOSEvent | Responder | Hospital | Location;
   popup?: {
     title: string;
     content: string;

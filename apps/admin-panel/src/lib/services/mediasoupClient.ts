@@ -16,7 +16,7 @@
  */
 
 import * as mediasoupClient from 'mediasoup-client';
-import { MediasoupSignalingService, SignalingMessage } from './mediasoupSignalingService';
+import { MediasoupSignalingService } from './mediasoupSignalingService';
 
 export type MediaKind = 'audio' | 'video';
 
@@ -84,9 +84,14 @@ export class MediasoupClient {
     try {
       console.log('🔧 Initializing mediasoup device...');
       
-      // Load device with router capabilities
+      // 🔥 CRITICAL FIX: Validate and sanitize RTP capabilities before loading device
+      // This fixes the "invalid ext.kind" error by filtering out header extensions with invalid kind
+      const { validateAndSanitizeRtpCapabilities } = await import('@/lib/utils/rtpCapabilitiesValidator');
+      const sanitizedCapabilities = validateAndSanitizeRtpCapabilities(routerRtpCapabilities);
+      
+      // Load device with router capabilities (now with validated header extensions)
       this.device = new mediasoupClient.Device();
-      await this.device.load({ routerRtpCapabilities });
+      await this.device.load({ routerRtpCapabilities: sanitizedCapabilities });
       
       this.rtpCapabilities = this.device.rtpCapabilities;
       console.log('✅ Mediasoup device initialized');
@@ -161,18 +166,21 @@ export class MediasoupClient {
       });
 
       // Handle transport events
-      this.recvTransport.on('connect', ({ dtlsParameters }, callback, errback) => {
-        console.log('🔌 Connecting receive transport...');
-        this.signaling.send({
-          type: 'connectTransport',
-          data: {
-            transportId: this.recvTransport!.id,
-            dtlsParameters
-          }
-        }).then(() => {
+      this.recvTransport.on('connect', async ({ dtlsParameters }, callback, errback) => {
+        try {
+          console.log('🔌 Connecting receive transport...');
+          await this.signaling.sendRequest({
+            type: 'connectTransport',
+            data: {
+              transportId: this.recvTransport!.id,
+              dtlsParameters
+            }
+          });
           callback();
           console.log('✅ Receive transport connected');
-        }).catch(errback);
+        } catch (error) {
+          errback(error as Error);
+        }
       });
 
       this.recvTransport.on('connectionstatechange', (state) => {
@@ -220,18 +228,21 @@ export class MediasoupClient {
       });
 
       // Handle transport events
-      this.sendTransport.on('connect', ({ dtlsParameters }, callback, errback) => {
-        console.log('🔌 Connecting send transport...');
-        this.signaling.send({
-          type: 'connectTransport',
-          data: {
-            transportId: this.sendTransport!.id,
-            dtlsParameters
-          }
-        }).then(() => {
+      this.sendTransport.on('connect', async ({ dtlsParameters }, callback, errback) => {
+        try {
+          console.log('🔌 Connecting send transport...');
+          await this.signaling.sendRequest({
+            type: 'connectTransport',
+            data: {
+              transportId: this.sendTransport!.id,
+              dtlsParameters
+            }
+          });
           callback();
           console.log('✅ Send transport connected');
-        }).catch(errback);
+        } catch (error) {
+          errback(error as Error);
+        }
       });
 
       this.sendTransport.on('produce', async ({ kind, rtpParameters }, callback, errback) => {
@@ -470,12 +481,12 @@ export class MediasoupClient {
     console.log('🔌 Disconnecting mediasoup client...');
     
     // Close all consumers
-    this.consumers.forEach((consumer, id) => {
+    this.consumers.forEach((_consumer, id) => {
       this.closeConsumer(id);
     });
 
     // Close all producers
-    this.producers.forEach((producer, id) => {
+    this.producers.forEach((_producer, id) => {
       this.closeProducer(id);
     });
 
@@ -497,35 +508,6 @@ export class MediasoupClient {
     console.log('✅ Mediasoup client disconnected');
   }
 
-  /**
-   * Handle signaling messages
-   */
-  private handleSignalingMessage(message: SignalingMessage): void {
-    switch (message.type) {
-      case 'newConsumer':
-        // Server notifies about new producer available
-        // In a real scenario, you'd create a consumer here
-        console.log('📨 New consumer available:', message.data);
-        break;
-
-      case 'consumerClosed':
-        const consumerId = message.data?.consumerId;
-        if (consumerId) {
-          this.closeConsumer(consumerId);
-        }
-        break;
-
-      case 'producerClosed':
-        const producerId = message.data?.producerId;
-        if (producerId) {
-          this.closeProducer(producerId);
-        }
-        break;
-
-      default:
-        console.log('📨 Unhandled signaling message:', message.type);
-    }
-  }
 
   /**
    * Get connection state

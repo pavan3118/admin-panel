@@ -88,7 +88,10 @@ export interface SOSEvent {
 export class OrchestratorAPIService {
   private config: OrchestratorConfig;
   private readonly ORCHESTRATOR_ENDPOINT = 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/orchestrator-new';
-  private readonly AUTH_TOKEN = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9ka3ZjYm5zaW1raHBta2xsbmdvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTIyNTI2MzIsImV4cCI6MjA2NzgyODYzMn0.xHYXF_zuh_YpASkEfd55AtV_hjoEnh0j8RRiNaVL29k';
+  // Use anon key from environment variable with fallback (anon keys are safe to expose in client)
+  private readonly AUTH_TOKEN = typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY 
+    ? import.meta.env.VITE_SUPABASE_ANON_KEY 
+    : 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9ka3ZjYm5zaW1raHBta2xsbmdvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTIyNTI2MzIsImV4cCI6MjA2NzgyODYzMn0.xHYXF_zuh_YpASkEfd55AtV_hjoEnh0j8RRiNaVL29k';
 
   constructor(config?: OrchestratorConfig) {
     this.config = config || {
@@ -280,7 +283,11 @@ export class OrchestratorAPIService {
         throw error;
       }
 
-      return (data || []) as SOSSession[];
+      // Handle Supabase join result - users can be array or object
+      return (data || []).map((item: any) => ({
+        ...item,
+        users: Array.isArray(item.users) ? item.users[0] : item.users || undefined
+      })) as SOSSession[];
     } catch (error) {
       console.error('❌ Error fetching active SOS streams:', error);
       throw error;
@@ -295,7 +302,7 @@ export class OrchestratorAPIService {
       console.log(`🔍 Querying sos_sessions table for SOS: ${sosId}`);
       
       // First, try to get active session
-      let { data, error } = await supabase
+      let { data: firstData, error } = await supabase
         .from('sos_sessions')
         .select(`
           sos_id,
@@ -316,6 +323,15 @@ export class OrchestratorAPIService {
         .eq('status', 'ACTIVE')
         .maybeSingle();
 
+      // Transform first query result if it exists
+      let data: SOSSession | null = null;
+      if (firstData) {
+        data = {
+          ...firstData,
+          users: Array.isArray(firstData.users) ? firstData.users[0] : firstData.users || undefined
+        } as SOSSession;
+      }
+
       // If no active session, try without status filter (in case status is different)
       if (!data && !error) {
         console.log(`ℹ️ No ACTIVE session found, trying without status filter...`);
@@ -328,12 +344,25 @@ export class OrchestratorAPIService {
             status,
             created_at,
             activated_at,
-            last_heartbeat
+            last_heartbeat,
+            users:user_id (
+              id,
+              full_name,
+              phone,
+              email
+            )
           `)
           .eq('sos_id', sosId)
           .maybeSingle();
         
-        data = result.data;
+        // Handle the result with proper type handling
+        if (result.data) {
+          // Handle Supabase join result - users can be array or object
+          data = {
+            ...result.data,
+            users: Array.isArray(result.data.users) ? result.data.users[0] : result.data.users || undefined
+          } as SOSSession;
+        }
         error = result.error;
       }
 
@@ -361,7 +390,8 @@ export class OrchestratorAPIService {
           console.warn(`   Expected format: "room: sos_{sosId}_{timestamp}"`);
         }
         
-        return data as SOSSession;
+        // Data is already transformed to SOSSession format
+        return data;
       } else {
         console.log(`ℹ️ No session found for SOS ${sosId}`);
         console.log(`💡 Orchestrator logs should show: "Format 2 success - created and activated session"`);
@@ -435,7 +465,11 @@ export class OrchestratorAPIService {
         throw error;
       }
 
-      return (data || []) as SOSParticipant[];
+      // Handle Supabase join result - users can be array or object
+      return (data || []).map((item: any) => ({
+        ...item,
+        users: Array.isArray(item.users) ? item.users[0] : item.users || undefined
+      })) as SOSParticipant[];
     } catch (error) {
       console.error('❌ Error fetching participants:', error);
       throw error;
@@ -586,7 +620,9 @@ export class OrchestratorAPIService {
 // Default orchestrator config
 export const DEFAULT_ORCHESTRATOR_CONFIG: OrchestratorConfig = {
   url: 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/orchestrator-new',
-  apiKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9ka3ZjYm5zaW1raHBta2xsbmdvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTIyNTI2MzIsImV4cCI6MjA2NzgyODYzMn0.xHYXF_zuh_YpASkEfd55AtV_hjoEnh0j8RRiNaVL29k',
+  apiKey: typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY 
+    ? import.meta.env.VITE_SUPABASE_ANON_KEY 
+    : 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9ka3ZjYm5zaW1raHBta2xsbmdvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTIyNTI2MzIsImV4cCI6MjA2NzgyODYzMn0.xHYXF_zuh_YpASkEfd55AtV_hjoEnh0j8RRiNaVL29k',
 };
 
 // Singleton instance

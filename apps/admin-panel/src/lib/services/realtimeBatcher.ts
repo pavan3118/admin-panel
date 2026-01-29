@@ -173,6 +173,5 @@ export class RealtimeBatcher<T extends { id: string }> {
  * Global batchers for different entity types
  */
 export const sosEventBatcher = new RealtimeBatcher<any>(200);
-export const helperBatcher = new RealtimeBatcher<any>(200);
 export const responderBatcher = new RealtimeBatcher<any>(200);
 export const hospitalBatcher = new RealtimeBatcher<any>(200);

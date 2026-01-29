@@ -57,7 +57,7 @@ interface DevicePowerStatus {
   cpuUsage: number;
   memoryUsage: number;
   networkStrength: number;
-  lastUpdate: Date;
+  lastUpdate: number; // Store as timestamp (number) instead of Date object
 }
 
 interface PowerOptimization {
@@ -96,7 +96,7 @@ export const SmartPowerMode: React.FC = () => {
     cpuUsage: 45,
     memoryUsage: 60,
     networkStrength: 85,
-    lastUpdate: new Date()
+    lastUpdate: Date.now() // Use timestamp instead of Date object
   });
   const [optimization, setOptimization] = useState<PowerOptimization>({
     locationPolling: { current: 30, optimized: 60, savings: 50 },
@@ -174,7 +174,7 @@ export const SmartPowerMode: React.FC = () => {
         cpuUsage: Math.max(0, Math.min(100, prev.cpuUsage + (Math.random() - 0.5) * 10)),
         memoryUsage: Math.max(0, Math.min(100, prev.memoryUsage + (Math.random() - 0.5) * 5)),
         networkStrength: Math.max(0, Math.min(100, prev.networkStrength + (Math.random() - 0.5) * 5)),
-        lastUpdate: new Date()
+        lastUpdate: Date.now() // Use timestamp instead of Date object
       }));
     }, 5000);
 

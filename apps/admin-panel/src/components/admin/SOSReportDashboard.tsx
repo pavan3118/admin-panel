@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -199,35 +199,7 @@ export default function SOSReportDashboard() {
         });
         
         setReports(reports);
-        
-        // Calculate stats from real data
-        const resolvedCount = reports.filter(r => r.status === 'resolved').length;
-        const responseTimes = reports.map(r => Math.round((r.responseTime.getTime() - r.triggerTime.getTime()) / (1000 * 60)));
-        const resolutionTimes = reports.map(r => r.totalDuration);
-        const avgResponseTime = responseTimes.length > 0 ? responseTimes.reduce((a, b) => a + b, 0) / responseTimes.length : 0;
-        const avgResolutionTime = resolutionTimes.length > 0 ? resolutionTimes.reduce((a, b) => a + b, 0) / resolutionTimes.length : 0;
-        
-        // Find most common emergency type
-        const emergencyTypes = reports.map(r => r.emergencyType);
-        const typeCounts = emergencyTypes.reduce((acc, type) => {
-          acc[type] = (acc[type] || 0) + 1;
-          return acc;
-        }, {} as Record<string, number>);
-        const topEmergencyType = Object.keys(typeCounts).length > 0 
-          ? Object.keys(typeCounts).reduce((a, b) => typeCounts[a] > typeCounts[b] ? a : b)
-          : 'Emergency';
-        
-        setStats({
-          totalReports: reports.length,
-          resolvedReports: resolvedCount,
-          averageResponseTime: avgResponseTime,
-          averageResolutionTime: avgResolutionTime,
-          averageCost: 0,
-          averageRating: 0,
-          topEmergencyType,
-          mostActiveHour: 'N/A',
-          costSavings: 0
-        });
+        // ✅ Stats will be calculated automatically via memoized calculatedStats
       } catch (error) {
         console.error('Error loading reports:', error);
         setReports([]);
@@ -239,8 +211,8 @@ export default function SOSReportDashboard() {
     loadReports();
   }, []);
 
-  // Refresh function
-  const handleRefresh = async () => {
+  // ✅ OPTIMIZED: Stable callback for refresh
+  const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     try {
       console.log('🔄 Refreshing SOS report data...');
@@ -310,41 +282,14 @@ export default function SOSReportDashboard() {
       });
       
       setReports(reports);
-      
-      // Recalculate stats
-      const resolvedCount = reports.filter(r => r.status === 'resolved').length;
-      const responseTimes = reports.map(r => Math.round((r.responseTime.getTime() - r.triggerTime.getTime()) / (1000 * 60)));
-      const resolutionTimes = reports.map(r => r.totalDuration);
-      const avgResponseTime = responseTimes.length > 0 ? responseTimes.reduce((a, b) => a + b, 0) / responseTimes.length : 0;
-      const avgResolutionTime = resolutionTimes.length > 0 ? resolutionTimes.reduce((a, b) => a + b, 0) / resolutionTimes.length : 0;
-      
-      const emergencyTypes = reports.map(r => r.emergencyType);
-      const typeCounts = emergencyTypes.reduce((acc, type) => {
-        acc[type] = (acc[type] || 0) + 1;
-        return acc;
-      }, {} as Record<string, number>);
-      const topEmergencyType = Object.keys(typeCounts).length > 0 
-        ? Object.keys(typeCounts).reduce((a, b) => typeCounts[a] > typeCounts[b] ? a : b)
-        : 'Emergency';
-      
-      setStats({
-        totalReports: reports.length,
-        resolvedReports: resolvedCount,
-        averageResponseTime: avgResponseTime,
-        averageResolutionTime: avgResolutionTime,
-        averageCost: 0,
-        averageRating: 0,
-        topEmergencyType,
-        mostActiveHour: 'N/A',
-        costSavings: 0
-      });
+      // ✅ Stats will be calculated automatically via memoized calculatedStats
       console.log('✅ SOS report data refreshed successfully');
     } catch (error) {
       console.error('❌ Error refreshing SOS report data:', error);
     } finally {
       setIsRefreshing(false);
     }
-  };
+  }, []);
 
   const getPriorityColor = (priority: string) => {
     switch (priority) {
@@ -387,8 +332,58 @@ export default function SOSReportDashboard() {
     }).format(amount);
   };
 
-  // PDF Download Handlers
-  const handleDownloadReport = (report: SOSReport) => {
+  // ✅ OPTIMIZED: Memoize stats calculation
+  const calculatedStats = useMemo(() => {
+    const resolvedCount = reports.filter(r => r.status === 'resolved').length;
+    const responseTimes = reports.map(r => Math.round((r.responseTime.getTime() - r.triggerTime.getTime()) / (1000 * 60)));
+    const resolutionTimes = reports.map(r => r.totalDuration);
+    const avgResponseTime = responseTimes.length > 0 ? responseTimes.reduce((a, b) => a + b, 0) / responseTimes.length : 0;
+    const avgResolutionTime = resolutionTimes.length > 0 ? resolutionTimes.reduce((a, b) => a + b, 0) / resolutionTimes.length : 0;
+    
+    // Find most common emergency type
+    const emergencyTypes = reports.map(r => r.emergencyType);
+    const typeCounts = emergencyTypes.reduce((acc, type) => {
+      acc[type] = (acc[type] || 0) + 1;
+      return acc;
+    }, {} as Record<string, number>);
+    const topEmergencyType = Object.keys(typeCounts).length > 0 
+      ? Object.keys(typeCounts).reduce((a, b) => typeCounts[a] > typeCounts[b] ? a : b)
+      : 'Emergency';
+    
+    return {
+      totalReports: reports.length,
+      resolvedReports: resolvedCount,
+      averageResponseTime: avgResponseTime,
+      averageResolutionTime: avgResolutionTime,
+      averageCost: 0,
+      averageRating: 0,
+      topEmergencyType,
+      mostActiveHour: 'N/A',
+      costSavings: 0
+    };
+  }, [reports]);
+
+  // Update stats when reports change
+  useEffect(() => {
+    setStats(calculatedStats);
+  }, [calculatedStats]);
+
+  // ✅ OPTIMIZED: Memoize filtered reports
+  const filteredReports = useMemo(() => {
+    return reports.filter(report => {
+      const matchesSearch = report.userName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                           report.emergencyType.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                           report.address.toLowerCase().includes(searchTerm.toLowerCase());
+      
+      const matchesStatus = filterStatus === 'all' || report.status === filterStatus;
+      const matchesType = filterType === 'all' || report.emergencyType === filterType;
+      
+      return matchesSearch && matchesStatus && matchesType;
+    });
+  }, [reports, searchTerm, filterStatus, filterType]);
+
+  // ✅ OPTIMIZED: Stable callbacks for handlers
+  const handleDownloadReport = useCallback((report: SOSReport) => {
     // Create a comprehensive PDF report
     const reportData = {
       id: report.id,
@@ -426,9 +421,9 @@ export default function SOSReportDashboard() {
     link.click();
     document.body.removeChild(link);
     window.URL.revokeObjectURL(url);
-  };
+  }, []);
 
-  const handlePrintReport = (report: SOSReport) => {
+  const handlePrintReport = useCallback((report: SOSReport) => {
     const printWindow = window.open('', '_blank');
     if (printWindow) {
       const printContent = generatePrintContent(report);
@@ -436,9 +431,9 @@ export default function SOSReportDashboard() {
       printWindow.document.close();
       printWindow.print();
     }
-  };
+  }, []);
 
-  const handleShareReport = (report: SOSReport) => {
+  const handleShareReport = useCallback((report: SOSReport) => {
     if (navigator.share) {
       navigator.share({
         title: `SOS Report - ${report.id}`,
@@ -450,7 +445,66 @@ export default function SOSReportDashboard() {
       navigator.clipboard.writeText(`SOS Report - ${report.id}\nEmergency: ${report.emergencyType}\nUser: ${report.userName}\nStatus: ${report.status}`);
       alert('Report link copied to clipboard');
     }
-  };
+  }, []);
+
+  const handleReportClick = useCallback((report: SOSReport) => {
+    setSelectedReport(report);
+  }, []);
+
+  // ✅ OPTIMIZED: Stable callbacks for form handlers
+  const handleSearchChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    setSearchTerm(e.target.value);
+  }, []);
+
+  const handleFilterStatusChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
+    setFilterStatus(e.target.value);
+  }, []);
+
+  const handleFilterTypeChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
+    setFilterType(e.target.value);
+  }, []);
+
+  // ✅ OPTIMIZED: Stable callbacks for report action buttons
+  const handleShareReportClick = useCallback((e: React.MouseEvent) => {
+    const reportId = (e.currentTarget as HTMLElement).dataset.reportId;
+    if (reportId) {
+      const report = reports.find(r => r.id === reportId);
+      if (report) handleShareReport(report);
+    }
+  }, [reports, handleShareReport]);
+
+  const handleDownloadReportClick = useCallback((e: React.MouseEvent) => {
+    if (selectedReport) {
+      handleDownloadReport(selectedReport);
+    }
+  }, [selectedReport, handleDownloadReport]);
+
+  const handlePrintReportClick = useCallback((e: React.MouseEvent) => {
+    if (selectedReport) {
+      handlePrintReport(selectedReport);
+    }
+  }, [selectedReport, handlePrintReport]);
+
+  const handleShareReportDetailClick = useCallback((e: React.MouseEvent) => {
+    if (selectedReport) {
+      handleShareReport(selectedReport);
+    }
+  }, [selectedReport, handleShareReport]);
+
+  // ✅ OPTIMIZED: Memoize media file counts to avoid nested filters in render
+  const reportMediaCounts = useMemo(() => {
+    const counts = new Map<string, { videos: number; audio: number; images: number }>();
+    
+    filteredReports.forEach(report => {
+      const videos = report.mediaFiles.filter(f => f.type === 'video').length;
+      const audio = report.mediaFiles.filter(f => f.type === 'audio').length;
+      const images = report.mediaFiles.filter(f => f.type === 'image').length;
+      
+      counts.set(report.id, { videos, audio, images });
+    });
+    
+    return counts;
+  }, [filteredReports]);
 
   const generatePDFContent = (reportData: any) => {
     // This is a simplified PDF generation - in a real app, you'd use a library like jsPDF
@@ -672,17 +726,6 @@ startxref
     `;
   };
 
-  const filteredReports = reports.filter(report => {
-    const matchesSearch = report.userName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         report.emergencyType.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         report.address.toLowerCase().includes(searchTerm.toLowerCase());
-    
-    const matchesStatus = filterStatus === 'all' || report.status === filterStatus;
-    const matchesType = filterType === 'all' || report.emergencyType === filterType;
-    
-    return matchesSearch && matchesStatus && matchesType;
-  });
-
   if (isLoading) {
     return (
       <div className="h-full flex items-center justify-center bg-black">
@@ -777,7 +820,7 @@ startxref
                 <Input
                   placeholder="Search by name, emergency type, or location..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={handleSearchChange}
                   className="pl-10 bg-gray-900/50 border-gray-600/50 text-white"
                 />
               </div>
@@ -785,7 +828,7 @@ startxref
             <div className="flex gap-2">
               <select
                 value={filterStatus}
-                onChange={(e) => setFilterStatus(e.target.value)}
+                onChange={handleFilterStatusChange}
                 className="px-3 py-2 bg-gray-900/50 border border-gray-600/50 rounded-md text-white text-sm"
               >
                 <option value="all">All Status</option>
@@ -795,7 +838,7 @@ startxref
               </select>
               <select
                 value={filterType}
-                onChange={(e) => setFilterType(e.target.value)}
+                onChange={handleFilterTypeChange}
                 className="px-3 py-2 bg-gray-900/50 border border-gray-600/50 rounded-md text-white text-sm"
               >
                 <option value="all">All Types</option>
@@ -903,15 +946,15 @@ startxref
                       <div className="flex items-center gap-2 text-xs text-gray-400 mb-3">
                         <div className="flex items-center gap-1">
                           <Video className="h-3 w-3" />
-                          <span>{report.mediaFiles.filter(f => f.type === 'video').length} Videos</span>
+                          <span>{reportMediaCounts.get(report.id)?.videos || 0} Videos</span>
                         </div>
                         <div className="flex items-center gap-1">
                           <Mic className="h-3 w-3" />
-                          <span>{report.mediaFiles.filter(f => f.type === 'audio').length} Audio</span>
+                          <span>{reportMediaCounts.get(report.id)?.audio || 0} Audio</span>
                         </div>
                         <div className="flex items-center gap-1">
                           <FileText className="h-3 w-3" />
-                          <span>{report.mediaFiles.filter(f => f.type === 'image').length} Images</span>
+                          <span>{reportMediaCounts.get(report.id)?.images || 0} Images</span>
                         </div>
                         {report.feedback && (
                           <div className="flex items-center gap-1">
@@ -924,7 +967,12 @@ startxref
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => setSelectedReport(report)}
+                          data-report-id={report.id}
+                          onClick={(e) => {
+                            const reportId = (e.currentTarget as HTMLElement).dataset.reportId;
+                            const report = reports.find(r => r.id === reportId);
+                            if (report) handleReportClick(report);
+                          }}
                           className="text-blue-400 border-blue-400 hover:bg-blue-400/20"
                         >
                           <Eye className="h-4 w-4 mr-1" />
@@ -933,7 +981,12 @@ startxref
                          <Button 
                            size="sm" 
                            variant="outline" 
-                           onClick={() => handleDownloadReport(report)}
+                           data-report-id={report.id}
+                           onClick={(e) => {
+                             const reportId = (e.currentTarget as HTMLElement).dataset.reportId;
+                             const report = reports.find(r => r.id === reportId);
+                             if (report) handleDownloadReport(report);
+                           }}
                            className="text-green-400 border-green-400 hover:bg-green-400/20"
                          >
                            <Download className="h-4 w-4 mr-1" />
@@ -942,7 +995,12 @@ startxref
                          <Button 
                            size="sm" 
                            variant="outline" 
-                           onClick={() => handlePrintReport(report)}
+                           data-report-id={report.id}
+                           onClick={(e) => {
+                             const reportId = (e.currentTarget as HTMLElement).dataset.reportId;
+                             const report = reports.find(r => r.id === reportId);
+                             if (report) handlePrintReport(report);
+                           }}
                            className="text-purple-400 border-purple-400 hover:bg-purple-400/20"
                          >
                            <Printer className="h-4 w-4 mr-1" />
@@ -951,7 +1009,8 @@ startxref
                          <Button 
                            size="sm" 
                            variant="outline" 
-                           onClick={() => handleShareReport(report)}
+                           data-report-id={report.id}
+                           onClick={handleShareReportClick}
                            className="text-cyan-400 border-cyan-400 hover:bg-cyan-400/20"
                          >
                            <Share2 className="h-4 w-4 mr-1" />
@@ -1193,7 +1252,7 @@ startxref
                  {/* Action Buttons */}
                  <div className="flex gap-2">
                    <Button 
-                     onClick={() => handleDownloadReport(selectedReport)}
+                     onClick={handleDownloadReportClick}
                      className="bg-green-500 hover:bg-green-600 text-white"
                    >
                      <Download className="h-4 w-4 mr-2" />
@@ -1201,7 +1260,7 @@ startxref
                    </Button>
                    <Button 
                      variant="outline" 
-                     onClick={() => handlePrintReport(selectedReport)}
+                     onClick={handlePrintReportClick}
                      className="text-blue-400 border-blue-400 hover:bg-blue-400/20"
                    >
                      <Printer className="h-4 w-4 mr-2" />
@@ -1209,7 +1268,7 @@ startxref
                    </Button>
                    <Button 
                      variant="outline" 
-                     onClick={() => handleShareReport(selectedReport)}
+                     onClick={handleShareReportDetailClick}
                      className="text-purple-400 border-purple-400 hover:bg-purple-400/20"
                    >
                      <Share2 className="h-4 w-4 mr-2" />

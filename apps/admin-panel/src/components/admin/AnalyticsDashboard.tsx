@@ -11,30 +11,32 @@ interface AnalyticsDashboardProps {
   onClose: () => void;
 }
 
+// ✅ OPTIMIZED: Move static data outside component to prevent recreation
+const SOS_VOLUME_DATA = [
+  { day: 'Mon', alerts: 12 },
+  { day: 'Tue', alerts: 19 },
+  { day: 'Wed', alerts: 8 },
+  { day: 'Thu', alerts: 15 },
+  { day: 'Fri', alerts: 22 },
+  { day: 'Sat', alerts: 18 },
+  { day: 'Sun', alerts: 14 },
+];
+
+const RESPONSE_TIME_DATA = [
+  { time: '00:00', avgTime: 3.2 },
+  { time: '06:00', avgTime: 2.8 },
+  { time: '12:00', avgTime: 4.1 },
+  { time: '18:00', avgTime: 3.9 },
+];
+
+const DEMOGRAPHIC_DATA = [
+  { name: 'Male 18-30', value: 35, color: '#66fcf1' },
+  { name: 'Female 18-30', value: 28, color: '#FF3A46' },
+  { name: 'Male 30-50', value: 22, color: '#FFD700' },
+  { name: 'Female 30-50', value: 15, color: '#90EE90' },
+];
+
 const AnalyticsDashboard = ({ isVisible, onClose }: AnalyticsDashboardProps) => {
-  const sosVolumeData = [
-    { day: 'Mon', alerts: 12 },
-    { day: 'Tue', alerts: 19 },
-    { day: 'Wed', alerts: 8 },
-    { day: 'Thu', alerts: 15 },
-    { day: 'Fri', alerts: 22 },
-    { day: 'Sat', alerts: 18 },
-    { day: 'Sun', alerts: 14 },
-  ];
-
-  const responseTimeData = [
-    { time: '00:00', avgTime: 3.2 },
-    { time: '06:00', avgTime: 2.8 },
-    { time: '12:00', avgTime: 4.1 },
-    { time: '18:00', avgTime: 3.9 },
-  ];
-
-  const demographicData = [
-    { name: 'Male 18-30', value: 35, color: '#66fcf1' },
-    { name: 'Female 18-30', value: 28, color: '#FF3A46' },
-    { name: 'Male 30-50', value: 22, color: '#FFD700' },
-    { name: 'Female 30-50', value: 15, color: '#90EE90' },
-  ];
 
   if (!isVisible) return null;
 
@@ -130,7 +132,7 @@ const AnalyticsDashboard = ({ isVisible, onClose }: AnalyticsDashboardProps) => 
                 </CardHeader>
                 <CardContent>
                   <ResponsiveContainer width="100%" height={300}>
-                    <LineChart data={responseTimeData}>
+                    <LineChart data={RESPONSE_TIME_DATA}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
                       <XAxis dataKey="time" stroke="#9CA3AF" />
                       <YAxis stroke="#9CA3AF" />
@@ -158,7 +160,7 @@ const AnalyticsDashboard = ({ isVisible, onClose }: AnalyticsDashboardProps) => 
                   <ResponsiveContainer width="100%" height={300}>
                     <PieChart>
                       <Pie
-                        data={demographicData}
+                        data={DEMOGRAPHIC_DATA}
                         cx="50%"
                         cy="50%"
                         outerRadius={100}
@@ -166,7 +168,7 @@ const AnalyticsDashboard = ({ isVisible, onClose }: AnalyticsDashboardProps) => 
                         dataKey="value"
                         label
                       >
-                        {demographicData.map((entry, index) => (
+                        {DEMOGRAPHIC_DATA.map((entry, index) => (
                           <Cell key={`cell-${index}`} fill={entry.color} />
                         ))}
                       </Pie>

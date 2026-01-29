@@ -1,16 +1,22 @@
 /**
- * Route Calculation Service with ETA
+ * Route Calculation Service with ETA (FREE - No API costs)
  * Handles complete route loop calculations: Admin → User → Responder → Admin
- * Includes distance, duration, and ETA calculations
+ * Uses Haversine formula for distance and ETA calculations
  * 
- * ⚠️ FEATURES DISABLED (See MAPMYINDIA_FEATURES_ANALYSIS.md):
- * 1. Route alternatives - NOT NEEDED for emergency response (fastest route only)
- * 2. Waypoints - NOT USED (3-segment design instead)
- * 3. Turn-by-turn directions - Fetched but NOT DISPLAYED
- * 4. Multi-vehicle routing - Only 'car' is used
+ * ✅ FREE FEATURES:
+ * - Haversine distance calculation (mathematical formula)
+ * - ETA estimation based on average speed
+ * - Straight-line route visualization (no paid routing API)
+ * - Zero API costs
+ * 
+ * ❌ NOT USED (to keep costs at ₹0):
+ * - Distance Matrix API
+ * - Turn-by-turn navigation
+ * - Live traffic routing
+ * - Continuous API polling
  */
 
-import MapMyIndiaApiService from './mapmyindiaApiService';
+import { calculateDistanceAndETA, haversineDistance } from '@/lib/utils/haversine';
 import type { ResponderWithLocation } from './responderDataService';
 import type { SOSEvent } from '@/types/sos';
 
@@ -52,10 +58,9 @@ export interface RouteLoop {
 }
 
 export interface RouteCalculationOptions {
-  withTraffic?: boolean;
   vehicle?: 'car' | 'bike' | 'foot';
-  alternatives?: boolean;
   timeout?: number; // milliseconds
+  // Note: withTraffic removed - using free Haversine calculation only
 }
 
 export interface RouteCalculationResult {
@@ -177,7 +182,49 @@ function validateCoordinates(lat: number, lng: number): boolean {
 }
 
 /**
- * Calculate route between two points using MapMyIndia API
+ * Generate simple straight-line route coordinates (FREE)
+ * Creates a polyline with intermediate points for smoother visualization
+ * This is a visual representation only - actual distance uses Haversine formula
+ */
+function generateStraightLineRoute(
+  from: RoutePoint,
+  to: RoutePoint,
+  numPoints: number = 20
+): [number, number][] {
+  const coordinates: [number, number][] = [];
+  
+  // Add start point
+  coordinates.push([from.lat, from.lng]);
+  
+  // Generate intermediate points for smoother line
+  for (let i = 1; i < numPoints; i++) {
+    const ratio = i / numPoints;
+    const lat = from.lat + (to.lat - from.lat) * ratio;
+    const lng = from.lng + (to.lng - from.lng) * ratio;
+    coordinates.push([lat, lng]);
+  }
+  
+  // Add end point
+  coordinates.push([to.lat, to.lng]);
+  
+  return coordinates;
+}
+
+/**
+ * Get average speed based on vehicle type (for ETA calculation)
+ */
+function getAverageSpeed(vehicle?: 'car' | 'bike' | 'foot'): number {
+  const speeds: Record<string, number> = {
+    car: 35,   // km/h - city driving
+    bike: 25,  // km/h - motorcycle
+    foot: 5,   // km/h - walking
+  };
+  return speeds[vehicle || 'car'] || 35;
+}
+
+/**
+ * Calculate route between two points using Haversine formula (FREE)
+ * Returns straight-line route visualization with Haversine distance/ETA
  */
 async function calculateRoute(
   from: RoutePoint,
@@ -190,44 +237,29 @@ async function calculateRoute(
   error?: string;
 }> {
   try {
-    console.log(`🔍 Calculating route: ${from.name} → ${to.name}`);
+    console.log(`🔍 Calculating route (FREE): ${from.name} → ${to.name}`);
 
-    const result = await MapMyIndiaApiService.getDirections(
-      [from.lat, from.lng],
-      [to.lat, to.lng],
-      [], // ⚠️ DO NOT ADD WAYPOINTS - See MAPMYINDIA_FEATURES_ANALYSIS.md
-      {
-        alternatives: false, // ⚠️ DO NOT ENABLE - Route alternatives not needed for emergency response
-        geometries: 'polyline',
-        overview: 'full',
-        steps: true, // ⚠️ NOTE: Steps fetched but NOT displayed. Do not add turn-by-turn UI
-        withTraffic: options.withTraffic ?? true,
-        vehicle: options.vehicle ?? 'car',
-      }
+    // Calculate distance using Haversine formula
+    const distance = haversineDistance(from.lat, from.lng, to.lat, to.lng);
+    
+    // Calculate ETA based on average speed
+    const averageSpeed = getAverageSpeed(options.vehicle);
+    const duration = calculateDistanceAndETA(
+      { lat: from.lat, lng: from.lng },
+      { lat: to.lat, lng: to.lng },
+      averageSpeed
+    ).eta;
+
+    // Generate straight-line route coordinates for visualization
+    const coordinates = generateStraightLineRoute(from, to);
+
+    console.log(
+      `✅ Route calculated (Haversine): ${(distance / 1000).toFixed(2)}km, ${Math.round(
+        duration / 60
+      )}min`
     );
 
-    if (result?.routes?.[0]) {
-      const route = result.routes[0];
-      const coords = route.geometry.coordinates as [number, number][];
-      const distance = route.distance || 0;
-      const duration = route.duration || 0;
-
-      if (coords.length >= 2 && distance > 0 && duration > 0) {
-        console.log(
-          `✅ Route calculated: ${(distance / 1000).toFixed(2)}km, ${Math.round(
-            duration / 60
-          )}min`
-        );
-        return { coordinates: coords, distance, duration };
-      }
-    }
-
-    return {
-      coordinates: [],
-      distance: 0,
-      duration: 0,
-      error: 'Invalid route data received from API',
-    };
+    return { coordinates, distance, duration };
   } catch (error: any) {
     console.warn(`⚠️ Route calculation failed: ${from.name} → ${to.name}`, error);
     return {

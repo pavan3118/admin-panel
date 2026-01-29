@@ -15,7 +15,7 @@ interface GeoPathTrackerProps {
   userLocation?: { lat: number; lng: number };
 }
 
-const GeoPathTracker: React.FC<GeoPathTrackerProps> = ({ map, paths }) => {
+const GeoPathTracker: React.FC<GeoPathTrackerProps> = ({ map: _map, paths: _paths }) => {
   // This component has been disabled due to Google Maps removal
   // Use the Location Manager for path tracking functionality
   return null;

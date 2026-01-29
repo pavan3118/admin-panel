@@ -41,9 +41,9 @@ const TABLE_GROUPS: TableGroup[] = [
     tables: ['emergency_contacts']
   },
   {
-    name: 'Helpers & Responders',
-    description: 'Helper and responder management',
-    tables: ['responders', 'sos_assignments', 'helper_locations', 'helper_eta_updates', 'emergency_responses']
+    name: 'Responders',
+    description: 'Responder management',
+    tables: ['responders', 'sos_assignments', 'emergency_responses']
   },
   {
     name: 'Messages & Communications',
@@ -53,17 +53,12 @@ const TABLE_GROUPS: TableGroup[] = [
   {
     name: 'Notifications',
     description: 'All notification types',
-    tables: ['emergency_notifications', 'helper_notifications', 'notifications']
+    tables: ['emergency_notifications', 'notifications']
   },
   {
     name: 'Media & Attachments',
     description: 'Media files and attachments',
     tables: ['media_attachments']
-  },
-  {
-    name: 'Communities',
-    description: 'Community groups and interactions',
-    tables: ['communities']
   },
   {
     name: 'Email Verification',

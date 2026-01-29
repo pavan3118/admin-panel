@@ -11,6 +11,17 @@ export interface OrchestratorResponse {
   data?: any;
   error?: string;
   message?: string;
+  _endpoint?: string; // Internal tracking for endpoint used
+  status?: 'healthy' | 'degraded' | 'unhealthy';
+  timestamp?: string;
+  services?: {
+    database: 'up' | 'down';
+    realtime: 'up' | 'down';
+    storage: 'up' | 'down';
+    auth: 'up' | 'down';
+  };
+  uptime?: number;
+  version?: string;
 }
 
 export interface HealthCheckResponse {
@@ -72,46 +83,32 @@ class OrchestratorService {
   // Primary endpoint
   private readonly ORCHESTRATOR_ENDPOINT = 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/orchestrator-new';
   
-  // Fallback CORS proxy endpoint
-  private readonly CORS_PROXY_ENDPOINT = 'https://cors-anywhere.herokuapp.com/https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/orchestrator-new';
-  
-  // Use anon key instead of service role key for better compatibility
-  private readonly AUTH_TOKEN = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9ka3ZjYm5zaW1raHBta2xsbmdvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTIyNTI2MzIsImV4cCI6MjA2NzgyODYzMn0.xHYXF_zuh_YpASkEfd55AtV_hjoEnh0j8RRiNaVL29k';
+  // Use anon key from environment variable with fallback (anon keys are safe to expose in client)
+  private readonly AUTH_TOKEN = typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY 
+    ? import.meta.env.VITE_SUPABASE_ANON_KEY 
+    : 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9ka3ZjYm5zaW1raHBta2xsbmdvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTIyNTI2MzIsImV4cCI6MjA2NzgyODYzMn0.xHYXF_zuh_YpASkEfd55AtV_hjoEnh0j8RRiNaVL29k';
 
   /**
-   * Make a request to the orchestrator with fallback support
+   * Make a request to the orchestrator
    */
   private async makeRequest(action: string, payload: any = {}): Promise<OrchestratorResponse> {
-    // Try direct endpoint first
-    let result = await this.tryEndpoint(this.ORCHESTRATOR_ENDPOINT, action, payload, false);
-    
-    // If direct endpoint fails with CORS, try CORS proxy
-    if (!result.success && result.error?.includes('CORS')) {
-      console.log('🔄 CORS error detected, trying CORS proxy fallback...');
-      result = await this.tryEndpoint(this.CORS_PROXY_ENDPOINT, action, payload, true);
-    }
-    
-    return result;
+    // Try direct endpoint
+    return await this.tryEndpoint(this.ORCHESTRATOR_ENDPOINT, action, payload, false);
   }
 
   /**
    * Try a specific endpoint
    */
-  private async tryEndpoint(endpoint: string, action: string, payload: any, isProxy: boolean): Promise<OrchestratorResponse> {
+  private async tryEndpoint(endpoint: string, action: string, payload: any, _isProxy: boolean): Promise<OrchestratorResponse> {
     try {
       console.log(`🚀 Orchestrator request: ${action}`, payload);
-      console.log(`🌐 Endpoint: ${isProxy ? 'CORS Proxy' : 'Direct'} - ${endpoint}`);
+      console.log(`🌐 Endpoint: ${endpoint}`);
       
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
         'Authorization': `Bearer ${this.AUTH_TOKEN}`
       };
-
-      // Add proxy-specific headers
-      if (isProxy) {
-        headers['X-Requested-With'] = 'XMLHttpRequest';
-      }
 
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -136,7 +133,7 @@ class OrchestratorService {
       
       return {
         ...data,
-        _endpoint: isProxy ? 'CORS Proxy' : 'Direct'
+        _endpoint: 'Direct'
       };
     } catch (error) {
       console.error(`❌ Orchestrator error: ${action}`, error);
@@ -160,7 +157,7 @@ class OrchestratorService {
       return {
         success: false,
         error: errorMessage,
-        _endpoint: isProxy ? 'CORS Proxy' : 'Direct'
+        _endpoint: 'Direct'
       };
     }
   }

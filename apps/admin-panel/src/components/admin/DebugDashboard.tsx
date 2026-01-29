@@ -54,7 +54,6 @@ import {
   AlertCircle,
   Bell,
   Battery,
-  Globe2,
   Map,
   Code,
   TestTube,
@@ -207,22 +206,6 @@ export default function DebugDashboard() {
       status: 'available',
       component: 'MapFilterPanel',
     },
-    {
-      name: 'Enhanced Globe View',
-      description: '3D globe view of SOS events',
-      icon: <Globe2 className="w-4 h-4" />,
-      category: 'Map',
-      status: 'available',
-      component: 'EnhancedGlobeView',
-    },
-    {
-      name: 'Simple Globe View',
-      description: 'Simplified globe view',
-      icon: <Globe className="w-4 h-4" />,
-      category: 'Map',
-      status: 'available',
-      component: 'SimpleGlobeView',
-    },
     // Communication Features
     {
       name: 'Live Stream Consumer',
@@ -288,23 +271,6 @@ export default function DebugDashboard() {
       category: 'Security',
       status: 'available',
       component: 'ThreatDetectionPanel',
-    },
-    // AI & Intelligence
-    {
-      name: 'AI Command Center',
-      description: 'AI-powered command and control',
-      icon: <Zap className="w-4 h-4" />,
-      category: 'AI & Intelligence',
-      status: 'available',
-      component: 'AICommandCenter',
-    },
-    {
-      name: 'AI Copilot Panel',
-      description: 'AI assistant for admin operations',
-      icon: <HelpCircle className="w-4 h-4" />,
-      category: 'AI & Intelligence',
-      status: 'available',
-      component: 'AICopilotPanel',
     },
     // Power & Performance
     {

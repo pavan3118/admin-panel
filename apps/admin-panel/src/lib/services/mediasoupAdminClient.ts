@@ -13,8 +13,11 @@
  */
 
 import * as mediasoupClient from 'mediasoup-client';
-import type { Device, Transport } from 'mediasoup-client/lib/types';
 import { supabase } from '@/lib/supabase';
+
+// Type aliases for cleaner code
+type Device = mediasoupClient.types.Device;
+type Transport = mediasoupClient.types.Transport;
 
 export interface MediaTrack {
   id: string;
@@ -58,6 +61,7 @@ export class MediaSoupAdminClient {
   private tokenExpiresAt: number = 0;
   private isTabVisible: boolean = true;
   private visibilityChangeHandler: (() => void) | null = null;
+  private storedTransportData: any = null; // Store transport data for ICE restart
 
   constructor(options: MediaSoupAdminClientOptions) {
     this.options = options;
@@ -544,6 +548,14 @@ export class MediaSoupAdminClient {
       case 'createWebRtcTransport':
         // Transport created response
         if (message.data) {
+          // ✅ Log raw message data before processing
+          this.log('📨 Received createWebRtcTransport response:', {
+            hasData: !!message.data,
+            dataKeys: Object.keys(message.data || {}),
+            hasIceCandidates: !!message.data.iceCandidates,
+            iceCandidatesType: typeof message.data.iceCandidates,
+            fullMessage: JSON.stringify(message, null, 2)
+          });
           await this.createReceiveTransport(message.data);
         }
         break;
@@ -682,11 +694,16 @@ export class MediaSoupAdminClient {
         throw new Error('Router RTP capabilities are required');
       }
 
+      // 🔥 CRITICAL FIX: Validate and sanitize RTP capabilities before loading device
+      // This fixes the "invalid ext.kind" error by filtering out header extensions with invalid kind
+      const { validateAndSanitizeRtpCapabilities } = await import('@/lib/utils/rtpCapabilitiesValidator');
+      const sanitizedCapabilities = validateAndSanitizeRtpCapabilities(routerRtpCapabilities);
+
       // Create device instance
       this.device = new mediasoupClient.Device();
       
-      // Load RTP capabilities (required step from checklist)
-      await this.device.load({ routerRtpCapabilities });
+      // Load RTP capabilities (required step from checklist) - now with validated header extensions
+      await this.device.load({ routerRtpCapabilities: sanitizedCapabilities });
       this.log('✅ MediaSoup device initialized and RTP capabilities loaded');
       
       // 📊 CRITICAL: Validate codec compatibility (Step 4 of debugging sequence)
@@ -775,7 +792,12 @@ export class MediaSoupAdminClient {
   }
 
   /**
-   * Create receive transport
+   * Create receive transport - UPDATED WITH CRITICAL FIXES
+   * Key fixes:
+   * 1. ICE servers properly passed to transport
+   * 2. ICE restart on connection failure
+   * 3. Enhanced connection state monitoring
+   * 4. Comprehensive logging
    */
   private async createReceiveTransport(transportData: any): Promise<void> {
     try {
@@ -784,12 +806,36 @@ export class MediaSoupAdminClient {
       }
 
       this.log('📥 Creating receive transport...');
+      
+      // ✅ Log full transport data to verify what's received from server
+      this.log('📥 Transport data received:', {
+        id: transportData.id,
+        hasIceCandidates: !!transportData.iceCandidates,
+        iceCandidatesCount: transportData.iceCandidates?.length || 0,
+        hasIceParameters: !!transportData.iceParameters,
+        hasDtlsParameters: !!transportData.dtlsParameters,
+        hasIceServers: !!transportData.iceServers,
+        iceServersCount: transportData.iceServers?.length || 0,
+      });
+
+      // 🔥 CRITICAL FIX: Use ICE servers from transportData (from server)
+      const iceServers = transportData.iceServers || [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+      ];
+      
+      this.log('🧊 Using ICE servers:', iceServers);
+
+      // Store transport data for ICE restart
+      this.storedTransportData = transportData;
 
       this.recvTransport = this.device.createRecvTransport({
         id: transportData.id,
         iceParameters: transportData.iceParameters,
         iceCandidates: transportData.iceCandidates,
         dtlsParameters: transportData.dtlsParameters,
+        iceServers: iceServers, // ← CRITICAL: Pass ICE servers to transport
+        iceTransportPolicy: 'all', // Allow both STUN and TURN
       });
 
       // Handle 'connect' event
@@ -810,14 +856,42 @@ export class MediaSoupAdminClient {
         }
       });
 
-      // Handle connection state changes
-      this.recvTransport.on('connectionstatechange', (state) => {
+      // 🔥 CRITICAL FIX: Handle connection state changes with ICE restart on failure
+      this.recvTransport.on('connectionstatechange', async (state) => {
         this.log(`📡 Receive transport state: ${state}`);
         this.options.onConnectionStateChange?.(state);
 
-        if (state === 'failed' || state === 'closed') {
-          this.log('❌ Receive transport failed or closed');
-          this.options.onError?.(new Error(`Transport state: ${state}`));
+        if (state === 'failed') {
+          this.log('❌ Receive transport failed, attempting ICE restart...');
+          
+          // Attempt ICE restart
+          try {
+            if (this.recvTransport && this.storedTransportData?.iceParameters) {
+              await this.recvTransport.restartIce({ 
+                iceParameters: this.storedTransportData.iceParameters 
+              });
+              this.log('🔄 ICE restart initiated');
+            }
+          } catch (error) {
+            this.log('❌ ICE restart failed:', error);
+            this.options.onError?.(new Error('Connection failed - ICE restart unsuccessful'));
+          }
+        } else if (state === 'closed') {
+          this.log('🔌 Receive transport closed');
+          this.options.onError?.(new Error('Transport closed'));
+        } else if (state === 'connected') {
+          this.log('✅ Receive transport fully connected');
+        }
+      });
+
+      // Add ICE gathering state logging for debugging
+      this.recvTransport.on('icegatheringstatechange', (iceGatheringState) => {
+        this.log(`🧊 ICE gathering state: ${iceGatheringState}`);
+        
+        if (iceGatheringState === 'complete') {
+          this.log('✅ ICE gathering completed');
+        } else if (iceGatheringState === 'new') {
+          this.log('🔄 ICE gathering started');
         }
       });
 
@@ -869,13 +943,12 @@ export class MediaSoupAdminClient {
         throw new Error('Transport not initialized');
       }
 
-      // Create consumer WITH PAUSED: TRUE to ensure client is ready before decoding starts
+      // Create consumer (MediaSoup creates consumers paused by default)
       const consumer = await this.recvTransport.consume({
         id: consumeData.id,
         producerId: consumeData.producerId,
         kind: consumeData.kind,
         rtpParameters: consumeData.rtpParameters,
-        paused: true, // ✅ CRITICAL: Start paused to allow client to prepare
       });
 
       // Store consumer
@@ -893,8 +966,9 @@ export class MediaSoupAdminClient {
         }
       });
 
-      consumer.on('producerclose', () => {
-        this.log(`🔌 Consumer ${consumer.id} producer closed`);
+      // Handle track ended (producer closed or track stopped)
+      consumer.track.onended = (_event: Event) => {
+        this.log(`🔌 Consumer ${consumer.id} track ended (producer closed)`);
         this.consumers.delete(consumer.id);
         
         // Check if all consumers closed (no streams available)
@@ -902,7 +976,7 @@ export class MediaSoupAdminClient {
           this.log('⏳ All consumers closed. No streams available.');
           this.options.onNoProducers?.();
         }
-      });
+      };
 
       // Resume consumer (start receiving media)
       try {
@@ -1033,37 +1107,30 @@ export class MediaSoupAdminClient {
       this.consumers.delete(consumerId);
     };
 
-    // Listen for consumer close events
+    // Listen for consumer close events to stop monitoring
     const consumer = this.consumers.get(consumerId);
     if (consumer) {
-      const originalTransportClose = consumer.listeners('transportclose')[0];
-      const originalProducerClose = consumer.listeners('producerclose')[0];
-
-      consumer.once('transportclose', () => {
+      // Add cleanup handler for transport close
+      // Note: Original handlers are already set up in handleConsumerCreated
+      const transportCloseHandler = () => {
         cleanup();
-        originalTransportClose?.();
-      });
+      };
+      consumer.once('transportclose', transportCloseHandler);
 
-      consumer.once('producerclose', () => {
+      // Add cleanup handler for track ended (producer closed)
+      // Store original handler and call it after cleanup
+      const originalTrackEnded = consumer.track.onended;
+      const trackEndedHandler = (event: Event) => {
         cleanup();
-        originalProducerClose?.();
-      });
+        // Call original handler if it exists
+        if (originalTrackEnded && typeof originalTrackEnded === 'function') {
+          originalTrackEnded.call(consumer.track, event);
+        }
+      };
+      consumer.track.onended = trackEndedHandler;
     }
   }
 
-  /**
-   * Handle ICE candidate
-   */
-  private async handleICECandidate(message: any): Promise<void> {
-    try {
-      if (this.recvTransport && message.data?.candidate) {
-        await this.recvTransport.addIceCandidate(message.data.candidate);
-        this.log('✅ Added ICE candidate');
-      }
-    } catch (error) {
-      this.log('❌ Error adding ICE candidate:', error);
-    }
-  }
 
   /**
    * Remove consumer
@@ -1091,7 +1158,7 @@ export class MediaSoupAdminClient {
       this.cleanupTabVisibilityHandling();
 
       // Close all consumers
-      for (const [consumerId, consumer] of this.consumers) {
+      for (const [, consumer] of this.consumers) {
         consumer.close();
       }
       this.consumers.clear();
@@ -1119,7 +1186,7 @@ export class MediaSoupAdminClient {
       }
 
       // Clear pending requests
-      for (const [requestId, pending] of this.pendingRequests) {
+      for (const [, pending] of this.pendingRequests) {
         clearTimeout(pending.timeout);
         pending.reject(new Error('Connection closed'));
       }
@@ -1347,5 +1414,196 @@ export class MediaSoupAdminClient {
    */
   isConnectedToSFU(): boolean {
     return this.isConnected && this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  /**
+   * Get comprehensive connection diagnostics
+   * Call this from your UI to debug connection issues
+   */
+  async getConnectionDiagnostics(): Promise<any> {
+    const diagnostics: any = {
+      timestamp: new Date().toISOString(),
+      websocket: {
+        connected: this.isConnected,
+        readyState: this.ws?.readyState,
+        readyStateText: this.ws?.readyState === WebSocket.OPEN ? 'OPEN' :
+                        this.ws?.readyState === WebSocket.CONNECTING ? 'CONNECTING' :
+                        this.ws?.readyState === WebSocket.CLOSING ? 'CLOSING' :
+                        this.ws?.readyState === WebSocket.CLOSED ? 'CLOSED' : 'UNKNOWN',
+      },
+      device: {
+        loaded: this.device !== null,
+        canProduce: this.device?.loaded ? {
+          video: this.device.canProduce('video'),
+          audio: this.device.canProduce('audio'),
+        } : null,
+      },
+      transport: null,
+      consumers: [],
+      peerConnection: null,
+    };
+
+    if (this.recvTransport) {
+      diagnostics.transport = {
+        id: this.recvTransport.id,
+        connectionState: this.recvTransport.connectionState,
+        iceGatheringState: this.recvTransport.iceGatheringState || 'unknown',
+      };
+
+      // Get peer connection stats
+      const pc = (this.recvTransport as any)?.handler?.pc;
+      if (pc) {
+        diagnostics.peerConnection = {
+          connectionState: pc.connectionState,
+          iceConnectionState: pc.iceConnectionState,
+          iceGatheringState: pc.iceGatheringState,
+          signalingState: pc.signalingState,
+        };
+
+        // Get ICE candidates
+        try {
+          const stats = await pc.getStats();
+          const candidates: any[] = [];
+          const candidatePairs: any[] = [];
+          
+          stats.forEach((report: any) => {
+            if (report.type === 'local-candidate' || report.type === 'remote-candidate') {
+              candidates.push({
+                type: report.type,
+                protocol: report.protocol,
+                address: report.address,
+                port: report.port,
+                candidateType: report.candidateType,
+                priority: report.priority,
+              });
+            }
+            
+            if (report.type === 'candidate-pair') {
+              candidatePairs.push({
+                state: report.state,
+                nominated: report.nominated,
+                bytesReceived: report.bytesReceived,
+                bytesSent: report.bytesSent,
+                priority: report.priority,
+              });
+            }
+          });
+          
+          diagnostics.peerConnection.iceCandidates = candidates;
+          diagnostics.peerConnection.candidatePairs = candidatePairs;
+          
+          // Find the active candidate pair
+          const activePair = candidatePairs.find(p => p.state === 'succeeded' && p.nominated);
+          if (activePair) {
+            diagnostics.peerConnection.activeConnection = activePair;
+          }
+        } catch (error) {
+          this.log('❌ Error getting ICE candidate stats:', error);
+        }
+      }
+    }
+
+    // Consumer diagnostics
+    for (const [id, consumer] of this.consumers) {
+      diagnostics.consumers.push({
+        id,
+        kind: consumer.kind,
+        paused: consumer.paused,
+        producerId: consumer.producerId,
+        track: {
+          id: consumer.track.id,
+          readyState: consumer.track.readyState,
+          enabled: consumer.track.enabled,
+          muted: consumer.track.muted,
+        },
+      });
+    }
+
+    return diagnostics;
+  }
+
+  /**
+   * Format diagnostics for display
+   */
+  formatDiagnostics(diagnostics: any): string {
+    const lines: string[] = [];
+    
+    lines.push('='.repeat(60));
+    lines.push('CONNECTION DIAGNOSTICS');
+    lines.push('='.repeat(60));
+    lines.push(`Timestamp: ${diagnostics.timestamp}`);
+    lines.push('');
+    
+    // WebSocket
+    lines.push(`WebSocket: ${diagnostics.websocket.readyStateText}`);
+    lines.push(`  Connected: ${diagnostics.websocket.connected}`);
+    lines.push('');
+    
+    // Device
+    lines.push(`Device: ${diagnostics.device.loaded ? 'LOADED' : 'NOT LOADED'}`);
+    if (diagnostics.device.canProduce) {
+      lines.push(`  Can Produce Video: ${diagnostics.device.canProduce.video}`);
+      lines.push(`  Can Produce Audio: ${diagnostics.device.canProduce.audio}`);
+    }
+    lines.push('');
+    
+    // Transport
+    if (diagnostics.transport) {
+      lines.push(`Transport: ${diagnostics.transport.connectionState}`);
+      lines.push(`  ID: ${diagnostics.transport.id}`);
+      lines.push(`  ICE Gathering: ${diagnostics.transport.iceGatheringState}`);
+    } else {
+      lines.push('Transport: NOT CREATED');
+    }
+    lines.push('');
+    
+    // Peer Connection
+    if (diagnostics.peerConnection) {
+      lines.push('Peer Connection:');
+      lines.push(`  Connection: ${diagnostics.peerConnection.connectionState}`);
+      lines.push(`  ICE: ${diagnostics.peerConnection.iceConnectionState}`);
+      lines.push(`  ICE Gathering: ${diagnostics.peerConnection.iceGatheringState}`);
+      lines.push(`  Signaling: ${diagnostics.peerConnection.signalingState}`);
+      
+      if (diagnostics.peerConnection.activeConnection) {
+        lines.push(`  Active Connection: ${diagnostics.peerConnection.activeConnection.state}`);
+        lines.push(`  Bytes Received: ${diagnostics.peerConnection.activeConnection.bytesReceived || 0}`);
+        lines.push(`  Bytes Sent: ${diagnostics.peerConnection.activeConnection.bytesSent || 0}`);
+        lines.push(`  Nominated: ${diagnostics.peerConnection.activeConnection.nominated}`);
+      }
+      
+      if (diagnostics.peerConnection.iceCandidates?.length > 0) {
+        lines.push(`  ICE Candidates: ${diagnostics.peerConnection.iceCandidates.length}`);
+        diagnostics.peerConnection.iceCandidates.slice(0, 5).forEach((c: any, idx: number) => {
+          lines.push(`    [${idx}] ${c.type} ${c.candidateType} ${c.address}:${c.port} (${c.protocol})`);
+        });
+        if (diagnostics.peerConnection.iceCandidates.length > 5) {
+          lines.push(`    ... and ${diagnostics.peerConnection.iceCandidates.length - 5} more`);
+        }
+      }
+      
+      if (diagnostics.peerConnection.candidatePairs?.length > 0) {
+        lines.push(`  Candidate Pairs: ${diagnostics.peerConnection.candidatePairs.length}`);
+      }
+    } else {
+      lines.push('Peer Connection: NOT AVAILABLE');
+    }
+    lines.push('');
+    
+    // Consumers
+    lines.push(`Consumers: ${diagnostics.consumers.length}`);
+    diagnostics.consumers.forEach((c: any, idx: number) => {
+      lines.push(`  [${idx}] ${c.kind.toUpperCase()} (ID: ${c.id})`);
+      lines.push(`      Producer ID: ${c.producerId}`);
+      lines.push(`      Track State: ${c.track.readyState}`);
+      lines.push(`      Paused: ${c.paused}`);
+      lines.push(`      Enabled: ${c.track.enabled}`);
+      lines.push(`      Muted: ${c.track.muted}`);
+    });
+    lines.push('');
+    
+    lines.push('='.repeat(60));
+    
+    return lines.join('\n');
   }
 }

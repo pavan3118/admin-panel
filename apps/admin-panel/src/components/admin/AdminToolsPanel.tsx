@@ -1,9 +1,8 @@
 import React from 'react';
 import { Button } from '@/components/ui/button';
-import { Command, Globe, Map, Layers } from 'lucide-react';
+import { Map, Layers } from 'lucide-react';
 
 interface AdminToolsPanelProps {
-  onOpenAICommandCenter: () => void;
 }
 
 const HudButton = ({ icon: Icon, children, ...props }: any) => (
@@ -17,18 +16,12 @@ const HudButton = ({ icon: Icon, children, ...props }: any) => (
   </Button>
 );
 
-const AdminToolsPanel: React.FC<AdminToolsPanelProps> = ({ onOpenAICommandCenter }) => {
+const AdminToolsPanel: React.FC<AdminToolsPanelProps> = () => {
   return (
     <div className="w-full h-full flex flex-col justify-between p-2">
       <div className="flex flex-col space-y-2">
-        <HudButton icon={Command} onClick={onOpenAICommandCenter}>
-          AI Command
-        </HudButton>
         <HudButton icon={Map}>
           Map Overlays
-        </HudButton>
-        <HudButton icon={Globe}>
-          Global View
         </HudButton>
         <HudButton icon={Layers}>
           Data Layers

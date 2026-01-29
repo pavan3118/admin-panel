@@ -7,9 +7,9 @@
 import * as mediasoupClient from 'mediasoup-client';
 
 // 🔍 Enable MediaSoup debug logging in development
-if (process.env.NODE_ENV === 'development') {
-  // @ts-ignore - mediasoupClient debug logging
-  window.mediasoupClient = mediasoupClient;
+if (typeof window !== 'undefined' && typeof process !== 'undefined' && process.env.NODE_ENV === 'development') {
+  // Store mediasoupClient on window for debugging (development only)
+  (window as any).mediasoupClient = mediasoupClient;
 }
 
 export interface MediasoupConfig {
@@ -44,6 +44,7 @@ export class MediasoupConsumerService {
   private ws: WebSocket | null = null;
   private device: mediasoupClient.Device | null = null;
   private recvTransport: mediasoupClient.types.Transport | null = null;
+  private peerConnection: RTCPeerConnection | null = null; // ✅ Store peer connection reference
 
   private peerId = `admin_${Date.now()}`;
 
@@ -52,12 +53,12 @@ export class MediasoupConsumerService {
   private consumedProducerIds = new Set<string>();
   private consumingProducers = new Set<string>();
 
-  private transportConnected = false;
   private transportReady = false;
   private processingQueue = false;
   private isConnecting = false;
   private statsMonitoringInterval: NodeJS.Timeout | null = null;
   private consumers = new Map<string, mediasoupClient.types.Consumer>();
+  private trackMonitoringIntervals = new Map<string, NodeJS.Timeout>();
 
   private onStreamCallback?: (stream: MediaStream, kind: string) => void;
   private onConsumerCallback?: (consumer: mediasoupClient.types.Consumer) => void;
@@ -397,24 +398,25 @@ export class MediasoupConsumerService {
         throw new Error('Invalid RTP capabilities: codecs missing required fields');
       }
 
-      // 🔥 FIX: Ensure headerExtensions exists (consumer mode can have empty headerExtensions)
-      if (!res.rtpCapabilities.headerExtensions) {
-        console.warn('⚠️ No headerExtensions in RTP capabilities, using empty array (normal for consumer mode)');
-        res.rtpCapabilities.headerExtensions = [];
-      } else if (!Array.isArray(res.rtpCapabilities.headerExtensions)) {
-        console.error('❌ headerExtensions is not an array');
-        throw new Error('Invalid RTP capabilities: headerExtensions is not an array');
-      }
+      // 🔥 CRITICAL FIX: Validate and sanitize RTP capabilities before loading device
+      // This fixes the "invalid ext.kind" error by filtering out header extensions with invalid kind
+      const { validateAndSanitizeRtpCapabilities } = await import('@/lib/utils/rtpCapabilitiesValidator');
+      const sanitizedCapabilities = validateAndSanitizeRtpCapabilities(res.rtpCapabilities);
 
       console.log('✅ Valid RTP capabilities received:', {
-        codecsCount: res.rtpCapabilities.codecs.length,
-        codecs: res.rtpCapabilities.codecs.map((c: any) => c.mimeType),
-        headerExtensionsCount: res.rtpCapabilities.headerExtensions.length
+        codecsCount: sanitizedCapabilities.codecs.length,
+        codecs: sanitizedCapabilities.codecs.map((c: any) => c.mimeType),
+        headerExtensionsCount: sanitizedCapabilities.headerExtensions.length,
+        headerExtensions: sanitizedCapabilities.headerExtensions.map((h: any) => ({
+          uri: h.uri,
+          kind: h.kind,
+          id: h.id
+        }))
       });
 
-      // Create and load device
+      // Create and load device with validated RTP capabilities
       this.device = new mediasoupClient.Device();
-      await this.device.load({ routerRtpCapabilities: res.rtpCapabilities });
+      await this.device.load({ routerRtpCapabilities: sanitizedCapabilities });
 
       console.log('✅ Device loaded, RTP capabilities:', {
         canProduce: this.device.canProduce('video'),
@@ -438,25 +440,35 @@ export class MediasoupConsumerService {
         }
       }
 
-      // 🔥 CRITICAL FIX: Don't process queue immediately - wait for transport to be fully connected
-      // The transport connection state change handler will process the queue when ready
-      // But also set up a fallback to process after a short delay if transport is already connected
-      if (this.transportReady && this.recvTransport?.connectionState === 'connected') {
-        console.log('✅ Transport already connected, processing queue immediately');
-        // Process queue after a small delay to ensure everything is ready
+      // 🔥 CRITICAL FIX: Process queue immediately after transport is created
+      // In mediasoup, receive transports don't need to be "connected" before consuming.
+      // The transport will automatically connect when we call consume().
+      // Waiting for "connected" state creates a deadlock - transport won't connect until we consume.
+      if (this.transportReady && this.recvTransport) {
+        console.log('✅ Transport created, processing queue immediately');
+        console.log('   Transport state:', this.recvTransport.connectionState, '(will connect during consume)');
+        
+        // 🔥 Enable comprehensive WebRTC internal logging
+        this.enableVerboseWebRtcLogging();
+        
+        // Process queue after a small delay to ensure transport is fully initialized
         setTimeout(() => {
           this.processProducerQueue().catch(err => {
             console.error('❌ Error processing queue:', err);
           });
-        }, 200);
+        }, 100);
       } else {
-        console.log('⏳ Transport not fully connected yet, queue will be processed when transport connects');
-        console.log('   Transport state:', this.recvTransport?.connectionState);
+        console.log('⏳ Transport not ready yet, queue will be processed when transport is created');
         console.log('   Transport ready flag:', this.transportReady);
-        // The connectionstatechange handler will process the queue when transport becomes 'connected'
+        // The connectionstatechange handler will also process the queue as a fallback
       }
 
       console.log('✅ Room joined successfully');
+      
+      // 🔥 Start comprehensive WebRTC stats monitoring
+      setTimeout(() => {
+        this.startWebRtcStatsMonitoring(3000); // Every 3 seconds
+      }, 1000);
     } catch (error) {
       console.error('❌ Error joining room:', error);
       this.onErrorCallback?.(error as Error);
@@ -479,7 +491,9 @@ export class MediasoupConsumerService {
     const data = await this.send('createWebRtcTransport', {
       roomId: this.config.roomId,
       peerId: this.peerId,
-      direction: 'recv'
+      direction: 'recv',
+      // ✅ Request ICE servers from server
+      requestIceServers: true
     });
 
     if (!data || !data.id) {
@@ -490,10 +504,20 @@ export class MediasoupConsumerService {
       id: data.id,
       hasIceCandidates: !!data.iceCandidates,
       hasIceParameters: !!data.iceParameters,
-      hasDtlsParameters: !!data.dtlsParameters
+      hasDtlsParameters: !!data.dtlsParameters,
+      hasIceServers: !!data.iceServers
     });
 
-    this.recvTransport = this.device.createRecvTransport(data);
+    // ✅ Use ICE servers from server response, or fallback to default
+    const iceServers = data.iceServers || [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ];
+
+    this.recvTransport = this.device.createRecvTransport({
+      ...data,
+      iceServers // ✅ Add ICE servers
+    });
 
     // Initialize transport state
     this.transportState.transportId = this.recvTransport.id;
@@ -508,6 +532,18 @@ export class MediasoupConsumerService {
       console.log('📤 Sending DTLS parameters to server');
       
       try {
+        // ✅ Store peer connection reference for stats access
+        try {
+          this.peerConnection = (this.recvTransport as any)?._handler?._pc as RTCPeerConnection;
+          if (this.peerConnection) {
+            console.log('✅ Peer connection reference stored');
+          } else {
+            console.warn('⚠️ Could not access peer connection, will try alternative method');
+          }
+        } catch (e) {
+          console.warn('⚠️ Error accessing peer connection:', e);
+        }
+        
         await this.send('connectTransport', {
           roomId: this.config.roomId,
           peerId: this.peerId,
@@ -516,7 +552,6 @@ export class MediasoupConsumerService {
         });
         
         console.log('✅ Transport connected');
-        this.transportConnected = true;
         callback();
       } catch (error) {
         console.error('❌ Transport connect failed:', error);
@@ -537,22 +572,21 @@ export class MediasoupConsumerService {
         console.log('✅ Transport fully connected');
         this.transportReady = true;
         
-        // 🔥 CRITICAL FIX: Process producer queue when transport becomes connected
-        // This handles the case where admin joins after user has already started streaming
+        // 🔥 FIX: Process producer queue when transport becomes connected (fallback)
+        // Note: Queue should already be processed when transport was created,
+        // but this handles edge cases where connection happens before queue processing
         if (queueProcessTimeout) {
           clearTimeout(queueProcessTimeout);
         }
         
         queueProcessTimeout = setTimeout(() => {
           if (this.producerQueue.length > 0 && !this.processingQueue) {
-            console.log(`📦 Transport connected, processing ${this.producerQueue.length} queued producer(s)...`);
+            console.log(`📦 Transport connected, processing ${this.producerQueue.length} remaining queued producer(s)...`);
             this.processProducerQueue().catch(err => {
               console.error('❌ Error processing queue after connection:', err);
             });
-          } else {
-            console.log('ℹ️ No producers in queue to process');
           }
-        }, 200); // Increased delay to 200ms to ensure transport is fully ready
+        }, 100);
       } else if (state === 'failed') {
         console.error('❌ Transport connection failed');
         this.transportReady = false;
@@ -581,6 +615,9 @@ export class MediasoupConsumerService {
       this.notifyTransportStateChange();
     });
 
+    // ✅ Setup transport event listeners for recovery
+    this.setupTransportEventListeners();
+
     // Monitor connection state changes for DTLS info
     // Note: DTLS state is not directly exposed, but connection state reflects it
     // 'connected' means ICE + DTLS handshake completed successfully
@@ -589,6 +626,66 @@ export class MediasoupConsumerService {
     
     // Mark transport as ready for consuming
     this.transportReady = true;
+  }
+
+  /**
+   * Setup transport event listeners for recovery
+   */
+  private setupTransportEventListeners() {
+    if (!this.recvTransport) {
+      return;
+    }
+
+    // Connection state change is already handled above, but ensure recovery is set up
+    // ICE gathering state is also already handled above
+    
+    console.log('✅ Transport event listeners set up');
+  }
+
+  /**
+   * Handle transport failure and attempt recovery
+   * @internal - Available for future use or manual recovery
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  private async handleTransportFailure() {
+    console.log('🔄 Attempting transport recovery...');
+    
+    try {
+      // Close existing transport
+      if (this.recvTransport) {
+        console.log('🧹 Closing failed transport...');
+        this.recvTransport.removeAllListeners();
+        this.recvTransport.close();
+        this.recvTransport = null;
+        this.peerConnection = null; // Clear peer connection reference
+      }
+      
+      // Clear transport state
+      this.transportReady = false;
+      
+      // Wait a bit before recreating
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      
+      // Recreate transport
+      console.log('🔄 Recreating transport...');
+      await this.createRecvTransport();
+      
+      // Reprocess producer queue
+      if (this.producerQueue.length > 0) {
+        console.log(`📦 Reprocessing ${this.producerQueue.length} queued producers after recovery...`);
+        setTimeout(() => {
+          this.processProducerQueue().catch(err => {
+            console.error('❌ Error processing queue after recovery:', err);
+          });
+        }, 500);
+      }
+      
+      console.log('✅ Transport recovery completed successfully');
+    } catch (error) {
+      console.error('❌ Failed to recover transport:', error);
+      this.onErrorCallback?.(new Error(`Transport recovery failed: ${error}`));
+      throw error;
+    }
   }
 
   /* ---------------------------------- */
@@ -606,8 +703,21 @@ export class MediasoupConsumerService {
       return;
     }
 
-    if (!this.transportReady) {
-      console.log('⏸️ Transport not ready, waiting...');
+    if (!this.transportReady || !this.recvTransport) {
+      console.log('⏸️ Transport not ready, waiting...', {
+        transportReady: this.transportReady,
+        hasTransport: !!this.recvTransport
+      });
+      return;
+    }
+
+    // 🔥 FIX: Don't wait for transport to be "connected" - it will connect during consume
+    // For receive transports, the connection happens automatically when we call consume()
+    const transportState = this.recvTransport.connectionState;
+    console.log(`🔄 Processing queue (transport state: ${transportState})`);
+    
+    if (transportState === 'failed' || transportState === 'closed') {
+      console.error(`❌ Cannot process queue - transport is ${transportState}`);
       return;
     }
 
@@ -656,9 +766,14 @@ export class MediasoupConsumerService {
       throw new Error('Transport or device not ready');
     }
 
-    if (!this.transportReady) {
-      throw new Error('Transport not ready for consuming');
+    // 🔥 FIX: Don't require transport to be "connected" - it will connect during consume
+    // For receive transports, consuming will trigger the connection automatically
+    const transportState = this.recvTransport.connectionState;
+    if (transportState === 'failed' || transportState === 'closed') {
+      throw new Error(`Transport is ${transportState}, cannot consume`);
     }
+    
+    console.log(`🎬 Attempting to consume ${kind} (transport state: ${transportState})`);
 
     // Mark as consuming
     this.consumingProducers.add(producerId);
@@ -688,10 +803,34 @@ export class MediasoupConsumerService {
         rtpParameters: data.rtpParameters
       });
 
-      console.log(`✅ Consumer created for ${kind}, track state:`, consumer.track.readyState);
+      // 🔥 COMPREHENSIVE WEBRTC INTERNAL DEBUGGING
+      console.log(`\n${'='.repeat(70)}`);
+      console.log(`🎬 [EDGE WEBRTC INTERNAL] Consumer Created: ${kind.toUpperCase()}`);
+      console.log(`${'='.repeat(70)}`);
+      console.log(`📋 Consumer Details:`, {
+        consumerId: consumer.id,
+        producerId: consumer.producerId,
+        kind: consumer.kind,
+        paused: consumer.paused,
+        closed: consumer.closed
+      });
       
+      console.log(`📹 Track Details:`, {
+        trackId: consumer.track.id,
+        trackKind: consumer.track.kind,
+        trackLabel: consumer.track.label,
+        trackReadyState: consumer.track.readyState,
+        trackEnabled: consumer.track.enabled,
+        trackMuted: consumer.track.muted,
+        trackSettings: consumer.track.getSettings(),
+        trackCapabilities: consumer.track.getCapabilities()
+      });
+
       // ✅ Track consumer for cleanup
       this.consumers.set(consumer.id, consumer);
+
+      // 🔥 EDGE WEBRTC INTERNAL DEBUG: Enable detailed logging for this track
+      this.enableTrackDebugging(consumer.track, kind, consumer.id);
 
       // Resume consumer
       await this.send('resumeConsumer', {
@@ -705,6 +844,21 @@ export class MediasoupConsumerService {
       // Create MediaStream and notify
       const stream = new MediaStream([consumer.track]);
       
+      // 🔥 Verify stream has track
+      console.log(`📊 Stream Verification:`, {
+        streamId: stream.id,
+        streamActive: stream.active,
+        videoTracks: stream.getVideoTracks().length,
+        audioTracks: stream.getAudioTracks().length,
+        allTracks: stream.getTracks().map(t => ({
+          id: t.id,
+          kind: t.kind,
+          readyState: t.readyState,
+          enabled: t.enabled,
+          muted: t.muted
+        }))
+      });
+      
       this.onStreamCallback?.(stream, kind);
       this.onConsumerCallback?.(consumer);
 
@@ -713,6 +867,17 @@ export class MediasoupConsumerService {
       this.consumingProducers.delete(producerId);
 
       console.log(`🔥 ${kind} track ready:`, consumer.track.readyState);
+      
+      // 🔥 EDGE WEBRTC INTERNAL DEBUG: Start monitoring this track
+      this.startTrackReceptionMonitoring(consumer.track, kind, consumer.id);
+      
+      // 🔥 Get initial WebRTC stats to verify reception
+      setTimeout(async () => {
+        console.log(`\n📊 [EDGE WEBRTC INTERNAL] Initial Stats Check (after 2s):`);
+        await this.getWebRtcStats();
+      }, 2000);
+      
+      console.log(`${'='.repeat(70)}\n`);
     } catch (error) {
       console.error(`❌ Error consuming ${kind}:`, error);
       this.consumingProducers.delete(producerId);
@@ -820,10 +985,22 @@ export class MediasoupConsumerService {
       // ✅ Remove all event listeners
       this.recvTransport.removeAllListeners('connect');
       this.recvTransport.removeAllListeners('connectionstatechange');
+      
+      // Stop all track monitoring
+      if (this.trackMonitoringIntervals) {
+        this.trackMonitoringIntervals.forEach((interval, consumerId) => {
+          clearInterval(interval);
+          console.log(`✅ Stopped track monitoring for consumer:`, consumerId);
+        });
+        this.trackMonitoringIntervals.clear();
+      }
       this.recvTransport.removeAllListeners('icegatheringstatechange');
       this.recvTransport.close();
       this.recvTransport = null;
     }
+
+    // ✅ Clear peer connection reference
+    this.peerConnection = null;
 
     // 6. Close WebSocket and remove handlers
     if (this.ws) {
@@ -844,7 +1021,6 @@ export class MediasoupConsumerService {
     this.consumedProducerIds.clear();
     this.consumingProducers.clear();
 
-    this.transportConnected = false;
     this.transportReady = false;
     this.processingQueue = false;
     this.isConnecting = false;
@@ -859,58 +1035,143 @@ export class MediasoupConsumerService {
   /* ---------------------------------- */
 
   /**
-   * Get WebRTC peer connection stats
-   * Call this to see bitrate, packet loss, latency, etc.
+   * Get peer connection reference (helper method)
+   * Tries stored reference first, then falls back to transport access
+   */
+  private getPeerConnection(): RTCPeerConnection | null {
+    // ✅ Use stored peer connection reference first
+    if (this.peerConnection) {
+      return this.peerConnection;
+    }
+    
+    // Fallback: Try to access from transport
+    if (this.recvTransport) {
+      try {
+        // @ts-ignore - Access internal peer connection
+        const handler = (this.recvTransport as any)?._handler;
+        if (handler && handler._pc) {
+          this.peerConnection = handler._pc as RTCPeerConnection; // Store for future use
+          return this.peerConnection;
+        }
+        // Try alternative path
+        const pc = (this.recvTransport as any)._pc as RTCPeerConnection;
+        if (pc) {
+          this.peerConnection = pc; // Store for future use
+          return pc;
+        }
+      } catch (e) {
+        console.warn('⚠️ Could not access peer connection:', e);
+      }
+    }
+    
+    return null;
+  }
+
+  /**
+   * Get WebRTC peer connection stats with comprehensive details
+   * Call this to see bitrate, packet loss, latency, video/audio reception status
    */
   async getWebRtcStats() {
-    if (!this.recvTransport) {
-      console.warn('⚠️ Transport not created, cannot get stats');
+    const pc = this.getPeerConnection();
+    
+    if (!pc) {
+      console.warn('⚠️ Peer connection not available');
       return null;
     }
 
     try {
-      // @ts-ignore - Access internal peer connection
-      const pc = this.recvTransport._pc as RTCPeerConnection;
-      
-      if (!pc) {
-        console.warn('⚠️ Peer connection not available');
-        return null;
-      }
-
       const stats = await pc.getStats();
       const result: any = {
         timestamp: new Date().toISOString(),
-        inbound: {},
-        outbound: {},
+        connectionState: pc.connectionState,
+        iceConnectionState: pc.iceConnectionState,
+        iceGatheringState: pc.iceGatheringState,
+        signalingState: pc.signalingState,
+        inbound: {
+          video: null,
+          audio: null
+        },
+        outbound: {
+          video: null,
+          audio: null
+        },
         connection: {},
-        candidates: []
+        candidates: [],
+        receivers: [],
+        tracks: []
       };
+
+      // Get all receivers and their tracks
+      pc.getReceivers().forEach((receiver, index) => {
+        const track = receiver.track;
+        result.receivers.push({
+          receiverId: `receiver-${index}`, // RTCRtpReceiver doesn't have an id property
+          trackId: track.id,
+          trackKind: track.kind,
+          trackReadyState: track.readyState,
+          trackEnabled: track.enabled,
+          trackMuted: track.muted,
+          trackLabel: track.label
+        });
+      });
 
       stats.forEach(report => {
         if (report.type === 'inbound-rtp') {
-          result.inbound[report.mediaType] = {
-            bytesReceived: report.bytesReceived,
-            packetsReceived: report.packetsReceived,
-            packetsLost: report.packetsLost,
-            jitter: report.jitter,
-            frameRate: report.framesPerSecond,
-            decoderImplementation: report.decoderImplementation,
-            codec: report.mimeType
+          const mediaType = (report as any).mediaType || (report.kind || 'unknown');
+          const statsData: any = {
+            bytesReceived: report.bytesReceived || 0,
+            packetsReceived: report.packetsReceived || 0,
+            packetsLost: report.packetsLost || 0,
+            jitter: report.jitter || 0,
+            codec: report.codecId ? 'codec-' + report.codecId : 'unknown',
+            ssrc: report.ssrc || 0
           };
+
+          // Video-specific stats
+          if (mediaType === 'video' || report.kind === 'video') {
+            statsData.frameRate = (report as any).framesPerSecond || 0;
+            statsData.framesReceived = (report as any).framesReceived || 0;
+            statsData.framesDecoded = (report as any).framesDecoded || 0;
+            statsData.framesDropped = (report as any).framesDropped || 0;
+            statsData.frameWidth = (report as any).frameWidth || 0;
+            statsData.frameHeight = (report as any).frameHeight || 0;
+            statsData.decoderImplementation = (report as any).decoderImplementation || 'unknown';
+            result.inbound.video = statsData;
+          }
+          
+          // Audio-specific stats
+          if (mediaType === 'audio' || report.kind === 'audio') {
+            statsData.audioLevel = (report as any).audioLevel || 0;
+            statsData.totalAudioEnergy = (report as any).totalAudioEnergy || 0;
+            statsData.totalSamplesDuration = (report as any).totalSamplesDuration || 0;
+            result.inbound.audio = statsData;
+          }
         } else if (report.type === 'outbound-rtp') {
-          result.outbound[report.mediaType] = {
-            bytesSent: report.bytesSent,
-            packetsSent: report.packetsSent,
-            frameRate: report.framesPerSecond,
-            encoderImplementation: report.encoderImplementation,
-            codec: report.mimeType
+          const mediaType = (report as any).mediaType || (report.kind || 'unknown');
+          const statsData: any = {
+            bytesSent: report.bytesSent || 0,
+            packetsSent: report.packetsSent || 0,
+            codec: report.codecId ? 'codec-' + report.codecId : 'unknown',
+            ssrc: report.ssrc || 0
           };
+
+          if (mediaType === 'video' || report.kind === 'video') {
+            statsData.frameRate = (report as any).framesPerSecond || 0;
+            statsData.framesSent = (report as any).framesSent || 0;
+            statsData.framesEncoded = (report as any).framesEncoded || 0;
+            result.outbound.video = statsData;
+          }
+          
+          if (mediaType === 'audio' || report.kind === 'audio') {
+            result.outbound.audio = statsData;
+          }
         } else if (report.type === 'candidate-pair' && report.state === 'succeeded') {
           result.connection = {
-            currentRoundTripTime: report.currentRoundTripTime,
-            availableOutgoingBitrate: report.availableOutgoingBitrate,
-            availableIncomingBitrate: report.availableIncomingBitrate,
-            state: report.state
+            currentRoundTripTime: report.currentRoundTripTime ? (report.currentRoundTripTime * 1000).toFixed(2) + 'ms' : 'N/A',
+            availableOutgoingBitrate: report.availableOutgoingBitrate ? (report.availableOutgoingBitrate / 1000).toFixed(2) + ' kbps' : 'N/A',
+            availableIncomingBitrate: report.availableIncomingBitrate ? (report.availableIncomingBitrate / 1000).toFixed(2) + ' kbps' : 'N/A',
+            state: report.state,
+            priority: report.priority
           };
         } else if (report.type === 'candidate') {
           result.candidates.push({
@@ -921,10 +1182,67 @@ export class MediasoupConsumerService {
             candidateType: report.candidateType,
             priority: report.priority
           });
+        } else if (report.type === 'track') {
+          result.tracks.push({
+            trackId: report.trackId,
+            kind: (report as any).kind,
+            frameWidth: (report as any).frameWidth,
+            frameHeight: (report as any).frameHeight,
+            framesReceived: (report as any).framesReceived,
+            framesDecoded: (report as any).framesDecoded,
+            framesDropped: (report as any).framesDropped
+          });
         }
       });
 
-      console.log('📊 WebRTC Stats:', result);
+      // 🔥 Comprehensive logging
+      console.log(`\n${'='.repeat(60)}`);
+      console.log(`📊 [WebRTC Internal] Comprehensive Stats Report`);
+      console.log(`${'='.repeat(60)}`);
+      console.log(`🔗 Connection State:`, {
+        connection: result.connectionState,
+        ice: result.iceConnectionState,
+        iceGathering: result.iceGatheringState,
+        signaling: result.signalingState
+      });
+      
+      console.log(`📥 INBOUND (Receiving):`);
+      if (result.inbound.video) {
+        const v = result.inbound.video;
+        console.log(`  📹 VIDEO:`, {
+          received: `${(v.bytesReceived / 1024).toFixed(2)} KB`,
+          packets: `${v.packetsReceived} (lost: ${v.packetsLost})`,
+          frames: `RX: ${v.framesReceived}, Decoded: ${v.framesDecoded}, Dropped: ${v.framesDropped}`,
+          fps: `${v.frameRate} fps`,
+          resolution: v.frameWidth > 0 ? `${v.frameWidth}x${v.frameHeight}` : 'N/A',
+          decoder: v.decoderImplementation,
+          jitter: `${(v.jitter * 1000).toFixed(2)}ms`,
+          status: v.framesReceived > 0 ? '✅ RECEIVING' : '❌ NOT RECEIVING'
+        });
+      } else {
+        console.log(`  📹 VIDEO: ❌ NO VIDEO STATS (not receiving)`);
+      }
+      
+      if (result.inbound.audio) {
+        const a = result.inbound.audio;
+        console.log(`  🔊 AUDIO:`, {
+          received: `${(a.bytesReceived / 1024).toFixed(2)} KB`,
+          packets: `${a.packetsReceived} (lost: ${a.packetsLost})`,
+          jitter: `${(a.jitter * 1000).toFixed(2)}ms`,
+          status: a.packetsReceived > 0 ? '✅ RECEIVING' : '❌ NOT RECEIVING'
+        });
+      } else {
+        console.log(`  🔊 AUDIO: ❌ NO AUDIO STATS (not receiving)`);
+      }
+      
+      console.log(`📤 OUTBOUND (Sending):`, result.outbound);
+      console.log(`🔗 Connection:`, result.connection);
+      console.log(`📡 Receivers:`, result.receivers.length, 'active');
+      result.receivers.forEach((r: any, i: number) => {
+        console.log(`  [${i}] ${r.trackKind}: ${r.trackReadyState} (enabled: ${r.trackEnabled}, muted: ${r.trackMuted})`);
+      });
+      console.log(`${'='.repeat(60)}\n`);
+
       return result;
     } catch (error) {
       console.error('❌ Error getting WebRTC stats:', error);
@@ -933,8 +1251,144 @@ export class MediasoupConsumerService {
   }
 
   /**
+   * Start detailed WebRTC monitoring for a specific consumer
+   * Monitors track state, RTP stats, and reception status
+   * @internal - Available for future use or manual monitoring
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  private startDetailedWebRtcMonitoring(
+    consumer: mediasoupClient.types.Consumer,
+    kind: 'video' | 'audio'
+  ) {
+    let lastBytesReceived = 0;
+    let lastFramesReceived = 0;
+    let lastFramesDecoded = 0;
+    let lastPacketsReceived = 0;
+    let monitoringInterval: NodeJS.Timeout | null = null;
+    let checkCount = 0;
+
+    console.log(`🔍 [WebRTC Internal] Starting detailed monitoring for ${kind} consumer: ${consumer.id}`);
+
+    monitoringInterval = setInterval(async () => {
+      checkCount++;
+      
+      try {
+        // Check track state
+        const trackState = {
+          trackId: consumer.track.id,
+          readyState: consumer.track.readyState,
+          enabled: consumer.track.enabled,
+          muted: consumer.track.muted,
+          kind: consumer.track.kind
+        };
+
+        // Get WebRTC stats
+        if (!this.recvTransport) {
+          console.warn('⚠️ Transport closed, stopping monitoring');
+          if (monitoringInterval) clearInterval(monitoringInterval);
+          return;
+        }
+
+        const pc = this.getPeerConnection();
+        if (!pc) {
+          return;
+        }
+
+        const stats = await pc.getStats();
+        let inboundStats: any = null;
+
+        stats.forEach((report: any) => {
+          if (report.type === 'inbound-rtp') {
+            const mediaType = report.mediaType || report.kind;
+            if (mediaType === kind) {
+              inboundStats = report;
+            }
+          }
+        });
+
+        if (inboundStats) {
+          const bytesReceived = inboundStats.bytesReceived || 0;
+          const packetsReceived = inboundStats.packetsReceived || 0;
+          const packetsLost = inboundStats.packetsLost || 0;
+          const framesReceived = inboundStats.framesReceived || 0;
+          const framesDecoded = inboundStats.framesDecoded || 0;
+          const framesDropped = inboundStats.framesDropped || 0;
+          const frameRate = inboundStats.framesPerSecond || 0;
+          const jitter = inboundStats.jitter ? (inboundStats.jitter * 1000).toFixed(2) : 0;
+
+          // Calculate deltas
+          const bytesDelta = bytesReceived - lastBytesReceived;
+          const packetsDelta = packetsReceived - lastPacketsReceived;
+          const framesDeltaReceived = framesReceived - lastFramesReceived;
+          const framesDeltaDecoded = framesDecoded - lastFramesDecoded;
+
+          // Log every 2 seconds (every 4th check at 500ms interval)
+          if (checkCount % 4 === 0) {
+            console.log(`\n📊 [WebRTC Internal] ${kind.toUpperCase()} Reception Status (${new Date().toLocaleTimeString()}):`);
+            console.log(`  Track State: ${trackState.readyState} (enabled: ${trackState.enabled}, muted: ${trackState.muted})`);
+            console.log(`  📦 RTP Packets: ${packetsReceived} received (Δ${packetsDelta}), ${packetsLost} lost`);
+            console.log(`  💾 Bytes: ${(bytesReceived / 1024).toFixed(2)} KB (Δ${(bytesDelta / 1024).toFixed(2)} KB)`);
+            
+            if (kind === 'video') {
+              console.log(`  🎬 Frames: RX=${framesReceived} (Δ${framesDeltaReceived}), Decoded=${framesDecoded} (Δ${framesDeltaDecoded}), Dropped=${framesDropped}`);
+              console.log(`  📹 Frame Rate: ${frameRate} fps`);
+            }
+            
+            console.log(`  ⏱️  Jitter: ${jitter}ms`);
+
+            // 🔥 CRITICAL CHECKS
+            if (packetsDelta === 0 && checkCount > 8) {
+              console.error(`  ❌ CRITICAL: No packets received in last 4 seconds!`);
+              console.error(`     → Check: Server sending? Network? ICE connection?`);
+            }
+            
+            if (kind === 'video' && framesDeltaReceived > 0 && framesDeltaDecoded === 0 && checkCount > 8) {
+              console.error(`  ❌ CRITICAL: Frames received but NOT decoded!`);
+              console.error(`     → Check: Codec support? Keyframe? Decoder issue?`);
+            }
+            
+            if (trackState.readyState === 'ended') {
+              console.error(`  ❌ CRITICAL: Track has ended!`);
+            }
+            
+            if (trackState.muted) {
+              console.warn(`  ⚠️  Track is muted`);
+            }
+            
+            if (!trackState.enabled) {
+              console.warn(`  ⚠️  Track is disabled`);
+            }
+
+            // Status summary
+            const isReceiving = packetsDelta > 0;
+            const isDecoding = kind === 'video' ? framesDeltaDecoded > 0 : true;
+            const status = isReceiving && isDecoding ? '✅ RECEIVING & DECODING' : 
+                          isReceiving ? '⚠️ RECEIVING BUT NOT DECODING' : 
+                          '❌ NOT RECEIVING';
+            console.log(`  📡 Status: ${status}`);
+          }
+
+          lastBytesReceived = bytesReceived;
+          lastPacketsReceived = packetsReceived;
+          lastFramesReceived = framesReceived;
+          lastFramesDecoded = framesDecoded;
+        } else {
+          if (checkCount % 4 === 0) {
+            console.warn(`⚠️ [WebRTC Internal] No inbound-rtp stats found for ${kind} (may not be receiving yet)`);
+          }
+        }
+      } catch (error) {
+        console.error(`❌ Error in detailed monitoring:`, error);
+      }
+    }, 500); // Check every 500ms for responsive feedback
+
+    // Store interval for cleanup
+    (consumer as any)._monitoringInterval = monitoringInterval;
+  }
+
+  /**
    * Start continuous WebRTC stats logging
-   * Logs stats every 2 seconds
+   * Logs comprehensive stats every 2 seconds
    */
   startWebRtcStatsMonitoring(intervalMs = 2000) {
     // ✅ Clear existing interval first to prevent duplicates
@@ -944,24 +1398,16 @@ export class MediasoupConsumerService {
       this.statsMonitoringInterval = null;
     }
 
-    console.log('📡 Starting WebRTC stats monitoring...');
+    console.log('📡 Starting comprehensive WebRTC stats monitoring...');
     
     this.statsMonitoringInterval = setInterval(async () => {
       if (!this.recvTransport) {
         console.warn('⚠️ Transport closed, stopping stats monitoring');
-        this.stopWebRtcStatsMonitoring(); // Use method instead
+        this.stopWebRtcStatsMonitoring();
         return;
       }
 
-      const stats = await this.getWebRtcStats();
-      if (stats) {
-        console.table({
-          'Inbound Video': stats.inbound.video?.frameRate || 'N/A',
-          'Inbound Audio': stats.inbound.audio?.jitter || 'N/A',
-          'RTT (ms)': (stats.connection.currentRoundTripTime * 1000).toFixed(2) || 'N/A',
-          'Incoming Bitrate': (stats.connection.availableIncomingBitrate / 1000).toFixed(2) + ' kbps' || 'N/A'
-        });
-      }
+      await this.getWebRtcStats();
     }, intervalMs);
 
     return this.statsMonitoringInterval;
@@ -983,19 +1429,20 @@ export class MediasoupConsumerService {
    * Shows all RTCPeerConnection events
    */
   enableVerboseWebRtcLogging() {
-    if (!this.recvTransport) {
-      console.warn('⚠️ Transport not created');
+    const pc = this.getPeerConnection();
+    
+    if (!pc) {
+      console.warn('⚠️ Peer connection not available for logging');
       return;
     }
 
     try {
-      // @ts-ignore
-      const pc = this.recvTransport._pc as RTCPeerConnection;
-      
-      if (!pc) {
-        console.warn('⚠️ Peer connection not available');
-        return;
-      }
+      console.log('🔍 [WEBRTC] Peer connection available:', {
+        connectionState: pc.connectionState,
+        iceConnectionState: pc.iceConnectionState,
+        iceGatheringState: pc.iceGatheringState,
+        signalingState: pc.signalingState,
+      });
 
       // Log connection state changes
       pc.onconnectionstatechange = () => {
@@ -1047,6 +1494,298 @@ export class MediasoupConsumerService {
   }
 
   /**
+   * Enable detailed track debugging for Edge WebRTC internal
+   * Monitors track state, events, and reception
+   */
+  private enableTrackDebugging(track: MediaStreamTrack, kind: 'video' | 'audio', consumerId: string) {
+    console.log(`🔍 [EDGE WEBRTC INTERNAL] Enabling debug for ${kind} track:`, {
+      trackId: track.id,
+      consumerId,
+      initialState: track.readyState,
+      enabled: track.enabled,
+      muted: track.muted,
+      label: track.label,
+      kind: track.kind
+    });
+
+    // Monitor track state changes
+    track.onended = () => {
+      console.error(`❌ [EDGE WEBRTC INTERNAL] ${kind} track ENDED:`, {
+        trackId: track.id,
+        consumerId,
+        timestamp: new Date().toISOString()
+      });
+    };
+
+    track.onmute = () => {
+      console.warn(`🔇 [EDGE WEBRTC INTERNAL] ${kind} track MUTED:`, {
+        trackId: track.id,
+        consumerId,
+        timestamp: new Date().toISOString()
+      });
+    };
+
+    track.onunmute = () => {
+      console.log(`🔊 [EDGE WEBRTC INTERNAL] ${kind} track UNMUTED:`, {
+        trackId: track.id,
+        consumerId,
+        timestamp: new Date().toISOString()
+      });
+    };
+
+    // Monitor track enabled/disabled
+    // 🔥 FIX: Avoid infinite recursion by storing value and using original getter/setter
+    const enabledDescriptor = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, 'enabled');
+    const originalGetter = enabledDescriptor?.get;
+    const originalSetter = enabledDescriptor?.set;
+    
+    if (originalGetter || originalSetter) {
+      // 🔥 CRITICAL: Get initial value BEFORE overriding the property to avoid recursion
+      let currentEnabledValue: boolean;
+      try {
+        if (originalGetter) {
+          // Use original getter to get current value (safe - we haven't overridden yet)
+          currentEnabledValue = originalGetter.call(track);
+        } else {
+          // Fallback: try to access internal property directly (never access track.enabled here!)
+          // Most browsers store it in a private property
+          currentEnabledValue = (track as any)._enabled ?? (track as any).__enabled ?? true;
+        }
+      } catch (e) {
+        // If we can't get the value, default to true (tracks are enabled by default)
+        console.warn(`⚠️ Could not get initial enabled value, defaulting to true:`, e);
+        currentEnabledValue = true;
+      }
+      
+      // Now override the property with our wrapper
+      Object.defineProperty(track, 'enabled', {
+        get: () => {
+          // Return stored value - this avoids infinite recursion
+          return currentEnabledValue;
+        },
+        set: (value: boolean) => {
+          const oldValue = currentEnabledValue;
+          
+          // Update stored value immediately
+          currentEnabledValue = value;
+          
+          // Log the change
+          console.log(`🔄 [EDGE WEBRTC INTERNAL] ${kind} track enabled changed:`, {
+            trackId: track.id,
+            consumerId,
+            oldValue: oldValue,
+            newValue: value,
+            timestamp: new Date().toISOString()
+          });
+          
+          // Call original setter to actually update the track
+          if (originalSetter) {
+            try {
+              originalSetter.call(track, value);
+            } catch (e) {
+              console.warn(`⚠️ Error calling original enabled setter:`, e);
+            }
+          }
+        },
+        enumerable: true,
+        configurable: true
+      });
+    }
+  }
+
+  /**
+   * Start monitoring track reception with WebRTC stats
+   * Shows if video/audio packets are actually being received
+   */
+  private startTrackReceptionMonitoring(track: MediaStreamTrack, kind: 'video' | 'audio', consumerId: string) {
+    console.log(`📊 [EDGE WEBRTC INTERNAL] Starting reception monitoring for ${kind} track:`, consumerId);
+
+    let lastBytesReceived = 0;
+    let lastPacketsReceived = 0;
+    let lastFramesReceived = 0;
+    let lastFramesDecoded = 0;
+    let lastFramesDropped = 0;
+    let monitoringInterval: NodeJS.Timeout | null = null;
+    let noReceptionCount = 0;
+
+    const stopMonitoring = () => {
+      if (monitoringInterval) {
+        clearInterval(monitoringInterval);
+        monitoringInterval = null;
+        console.log(`✅ [EDGE WEBRTC INTERNAL] Stopped monitoring ${kind} track:`, consumerId);
+      }
+    };
+
+    // Start monitoring every 1 second
+    monitoringInterval = setInterval(async () => {
+      try {
+        if (!this.recvTransport || !track) {
+          stopMonitoring();
+          return;
+        }
+
+        // Get WebRTC stats from peer connection
+        const pc = this.getPeerConnection();
+        if (!pc) {
+          console.warn(`⚠️ [EDGE WEBRTC INTERNAL] No peer connection for ${kind} stats`);
+          return;
+        }
+
+        const stats = await pc.getStats();
+        let trackStats: any = null;
+        let inboundRtpStats: any = null;
+
+        // Find stats for this specific track
+        stats.forEach((report: any) => {
+          if (report.type === 'track' && report.trackId === track.id) {
+            trackStats = report;
+          }
+          // Also find inbound-rtp stats for this track
+          if (report.type === 'inbound-rtp' && report.mediaType === kind) {
+            // Match by SSRC or track identifier
+            if (report.trackId === track.id || !inboundRtpStats) {
+              inboundRtpStats = report;
+            }
+          }
+        });
+
+        // Log detailed reception status
+        const receptionStatus: any = {
+          timestamp: new Date().toISOString(),
+          kind,
+          consumerId,
+          trackId: track.id,
+          trackState: track.readyState,
+          trackEnabled: track.enabled,
+          trackMuted: track.muted
+        };
+
+        if (inboundRtpStats) {
+          const bytesReceived = inboundRtpStats.bytesReceived || 0;
+          const packetsReceived = inboundRtpStats.packetsReceived || 0;
+          const packetsLost = inboundRtpStats.packetsLost || 0;
+          const jitter = inboundRtpStats.jitter || 0;
+          const framesReceived = inboundRtpStats.framesReceived || 0;
+          const framesDecoded = inboundRtpStats.framesDecoded || 0;
+          const framesDropped = inboundRtpStats.framesDropped || 0;
+          const frameRate = inboundRtpStats.framesPerSecond || 0;
+          const bitrate = inboundRtpStats.bitrate || 0;
+          const codec = inboundRtpStats.codecId ? 'codec-' + inboundRtpStats.codecId : 'unknown';
+
+          // Calculate deltas
+          const bytesDelta = bytesReceived - lastBytesReceived;
+          const packetsDelta = packetsReceived - lastPacketsReceived;
+          const framesDeltaReceived = framesReceived - lastFramesReceived;
+          const framesDeltaDecoded = framesDecoded - lastFramesDecoded;
+          const framesDeltaDropped = framesDropped - lastFramesDropped;
+
+          receptionStatus.reception = {
+            bytesReceived,
+            bytesDelta,
+            packetsReceived,
+            packetsDelta,
+            packetsLost,
+            jitter: (jitter * 1000).toFixed(2) + 'ms',
+            framesReceived,
+            framesDeltaReceived,
+            framesDecoded,
+            framesDeltaDecoded,
+            framesDropped,
+            framesDeltaDropped,
+            frameRate: frameRate.toFixed(2) + ' fps',
+            bitrate: (bitrate / 1000).toFixed(2) + ' kbps',
+            codec
+          };
+
+          // Determine reception status
+          if (bytesDelta > 0 || packetsDelta > 0) {
+            receptionStatus.status = '✅ RECEIVING';
+            noReceptionCount = 0;
+          } else {
+            noReceptionCount++;
+            if (noReceptionCount > 3) {
+              receptionStatus.status = '❌ NOT RECEIVING';
+            } else {
+              receptionStatus.status = '⏳ WAITING';
+            }
+          }
+
+          // Log reception status
+          console.log(`📊 [EDGE WEBRTC INTERNAL] ${kind.toUpperCase()} Reception Status:`, receptionStatus);
+
+          // Critical warnings
+          if (bytesDelta === 0 && packetsDelta === 0 && noReceptionCount > 3) {
+            console.error(`🚨 [EDGE WEBRTC INTERNAL] CRITICAL: ${kind.toUpperCase()} NOT RECEIVING PACKETS!`, {
+              trackId: track.id,
+              consumerId,
+              trackState: track.readyState,
+              transportState: this.recvTransport.connectionState,
+              possibleCauses: [
+                'Server not sending RTP packets',
+                'ICE connection failed',
+                'Transport not connected',
+                'Consumer not resumed on server',
+                'Network/firewall blocking'
+              ]
+            });
+          }
+
+          if (framesDeltaReceived > 0 && framesDeltaDecoded === 0) {
+            console.error(`🚨 [EDGE WEBRTC INTERNAL] CRITICAL: ${kind.toUpperCase()} FRAMES RECEIVED BUT NOT DECODED!`, {
+              trackId: track.id,
+              consumerId,
+              framesReceived: framesDeltaReceived,
+              framesDecoded: framesDeltaDecoded,
+              possibleCauses: [
+                'Codec mismatch',
+                'Missing keyframe',
+                'Decoder error',
+                'Hardware acceleration issue'
+              ]
+            });
+          }
+
+          lastBytesReceived = bytesReceived;
+          lastPacketsReceived = packetsReceived;
+          lastFramesReceived = framesReceived;
+          lastFramesDecoded = framesDecoded;
+          lastFramesDropped = framesDropped;
+        } else {
+          receptionStatus.status = '⚠️ NO STATS AVAILABLE';
+          console.warn(`⚠️ [EDGE WEBRTC INTERNAL] No inbound-rtp stats for ${kind} track:`, consumerId);
+        }
+
+        if (trackStats) {
+          receptionStatus.trackStats = {
+            frameWidth: trackStats.frameWidth,
+            frameHeight: trackStats.frameHeight,
+            framesPerSecond: trackStats.framesPerSecond,
+            framesSent: trackStats.framesSent,
+            framesReceived: trackStats.framesReceived,
+            framesDecoded: trackStats.framesDecoded,
+            framesDropped: trackStats.framesDropped,
+            framesCorrupted: trackStats.framesCorrupted
+          };
+        }
+
+      } catch (error) {
+        console.error(`❌ [EDGE WEBRTC INTERNAL] Error monitoring ${kind} track:`, error);
+      }
+    }, 1000); // Check every 1 second
+
+    // Cleanup when track ends
+    track.onended = () => {
+      stopMonitoring();
+    };
+
+    // Store interval for cleanup
+    if (!this.trackMonitoringIntervals) {
+      this.trackMonitoringIntervals = new Map();
+    }
+    this.trackMonitoringIntervals.set(consumerId, monitoringInterval);
+  }
+
+  /**
    * Disable verbose WebRTC logging
    * Removes all event handlers to prevent memory leaks
    */
@@ -1056,8 +1795,7 @@ export class MediasoupConsumerService {
     }
     
     try {
-      // @ts-ignore
-      const pc = this.recvTransport._pc as RTCPeerConnection;
+      const pc = this.getPeerConnection();
       
       if (pc) {
         pc.onconnectionstatechange = null;

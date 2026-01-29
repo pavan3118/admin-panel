@@ -333,6 +333,36 @@
     }
   }
 
+  /* 4K / large screen: slightly scale up UI for readability */
+  @media (min-width: 2560px) {
+    body {
+      font-size: clamp(15px, 0.6vw, 18px);
+    }
+    .text-xs {
+      font-size: clamp(12px, 0.5vw, 14px) !important;
+    }
+    .text-sm {
+      font-size: clamp(13px, 0.55vw, 15px) !important;
+    }
+    .text-base {
+      font-size: clamp(15px, 0.6vw, 18px) !important;
+    }
+  }
+  @media (min-width: 3840px) {
+    body {
+      font-size: clamp(16px, 0.5vw, 20px);
+    }
+    .text-xs {
+      font-size: clamp(13px, 0.4vw, 15px) !important;
+    }
+    .text-sm {
+      font-size: clamp(14px, 0.45vw, 16px) !important;
+    }
+    .text-base {
+      font-size: clamp(16px, 0.5vw, 20px) !important;
+    }
+  }
+
   .border-glow::before {
     content: '';
     position: absolute;
