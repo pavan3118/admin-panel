@@ -121,8 +121,66 @@ export default function WebRTCPlayerDashboard({
         .order('triggered_at', { ascending: false })
         .limit(50);
 
+      // Graceful fallback when sos_alerts RLS fails (e.g. infinite recursion in policy)
+      // Still try to create streams from MediaSoup sessions if available
       if (alertsError) {
-        throw new Error(`Failed to fetch SOS alerts: ${alertsError.message}`);
+        console.warn('⚠️ SOS alerts unavailable (RLS or permissions):', alertsError.message);
+        
+        // If we have MediaSoup streams, create streams from them
+        if (mediaSoupStreams.length > 0) {
+          console.log(`📹 Creating streams from ${mediaSoupStreams.length} MediaSoup sessions (sos_alerts unavailable)`);
+          
+          const streamsFromMediaSoup: StreamChannel[] = mediaSoupStreams.map(session => ({
+            id: `sos-${session.sos_id || session.room_id}`,
+            name: `🎥 MediaSoup LIVE - SOS ${session.sos_id || 'Unknown'}`,
+            userId: session.user_id || 'unknown',
+            userName: 'Emergency User',
+            status: 'live' as const,
+            quality: 'high' as const,
+            bitrate: 2500,
+            resolution: '1920x1080',
+            fps: 30,
+            audioLevel: 85,
+            videoLevel: 95,
+            startTime: new Date(session.created_at || session.activated_at || Date.now()),
+            duration: session.last_heartbeat 
+              ? Math.floor((new Date().getTime() - new Date(session.last_heartbeat).getTime()) / 1000)
+              : 0,
+            location: {
+              latitude: 0,
+              longitude: 0,
+              address: 'Unknown Location'
+            },
+            emergencyType: 'Emergency',
+            priority: 'high' as const,
+            mediaSoupRoomId: session.room_id
+          }));
+
+          setStreams(streamsFromMediaSoup);
+          setMetrics({
+            totalStreams: streamsFromMediaSoup.length,
+            activeStreams: streamsFromMediaSoup.length,
+            averageQuality: 'High',
+            totalBandwidth: streamsFromMediaSoup.reduce((sum, s) => sum + s.bitrate, 0),
+            averageLatency: 50
+          });
+          streamsRef.current = streamsFromMediaSoup;
+          setIsLoading(false);
+          return;
+        }
+        
+        // No MediaSoup streams either - set empty state
+        setStreams([]);
+        setMetrics({
+          totalStreams: 0,
+          activeStreams: 0,
+          averageQuality: 'N/A',
+          totalBandwidth: 0,
+          averageLatency: 0
+        });
+        streamsRef.current = [];
+        setIsLoading(false);
+        return;
       }
 
       const { data: mediaData, error: mediaError } = await supabase

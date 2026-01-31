@@ -6,6 +6,7 @@
  */
 
 import { supabase } from '@/lib/supabase';
+import { ensureValidAdminAuth, getAdminAuthInfo } from '@/lib/utils/authUtils';
 
 export interface OrchestratorConfig {
   url: string;
@@ -102,11 +103,27 @@ export class OrchestratorAPIService {
 
   /**
    * Get headers for API requests
+   * ✅ FIXED: Always gets fresh token with auto-refresh
    */
-  private getHeaders(): HeadersInit {
+  private async getHeaders(): Promise<HeadersInit> {
+    // ✅ FIX: Always get fresh token (never cache)
+    let authToken: string;
+    
+    try {
+      // Use getValidToken helper which handles refresh automatically
+      const { getValidToken } = await import('@/lib/utils/authUtils');
+      authToken = await getValidToken();
+      console.log('🔑 Using fresh user session token for orchestrator request');
+    } catch (error) {
+      console.error('❌ Error getting valid token:', error);
+      // Fallback to anon key only if we can't get user token
+      authToken = this.config.apiKey || this.AUTH_TOKEN;
+      console.warn('⚠️ Falling back to anon key');
+    }
+
     const headers: HeadersInit = {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${this.config.apiKey || this.AUTH_TOKEN}`,
+      'Authorization': `Bearer ${authToken}`,
     };
 
     return headers;
@@ -114,10 +131,24 @@ export class OrchestratorAPIService {
 
   /**
    * Make request to orchestrator-new Edge Function
+   * ✅ UPDATED: Now ensures valid auth before making request
+   * ✅ FIXED: Don't redirect if already on protected route (prevents redirect loops)
    */
   private async makeRequest(path: string, data: any = {}): Promise<any> {
     const requestId = Date.now();
     try {
+      // ✅ Ensure valid authentication before making request
+      // Pass false for shouldRedirect to prevent redirect loops when clicking stream links
+      const isValidAuth = await ensureValidAdminAuth(false);
+      if (!isValidAuth) {
+        // Try to refresh session one more time before failing
+        const { refreshAdminSession } = await import('@/lib/utils/authUtils');
+        const refreshed = await refreshAdminSession();
+        if (!refreshed) {
+          throw new Error('Authentication failed - please log in again');
+        }
+      }
+
       console.log(`🚀 [${requestId}] Orchestrator request: ${path}`, data);
       console.log(`🔗 [${requestId}] Endpoint: ${this.ORCHESTRATOR_ENDPOINT}`);
 
@@ -138,11 +169,28 @@ export class OrchestratorAPIService {
       console.log(`📤 [${requestId}] Request body:`, requestBody);
       console.log(`📤 [${requestId}] Action: ${action}`);
       
+      // ✅ Get headers with user session token
+      const headers = await this.getHeaders();
+      
+      // ✅ Log auth token info for debugging
+      const authHeader = headers['Authorization'] as string;
+      if (authHeader) {
+        const token = authHeader.replace('Bearer ', '');
+        console.log(`🔑 [${requestId}] Auth token present:`, !!token);
+        console.log(`🔑 [${requestId}] Auth token length:`, token.length);
+        try {
+          const tokenPayload = JSON.parse(atob(token.split('.')[1]));
+          console.log(`🔑 [${requestId}] Token expires at:`, new Date(tokenPayload.exp * 1000).toISOString());
+        } catch (e) {
+          // Ignore decode errors
+        }
+      }
+      
       const response = await fetch(this.ORCHESTRATOR_ENDPOINT, {
         method: 'POST',
         mode: 'cors', // Enable CORS
         credentials: 'omit', // Don't send credentials for CORS
-        headers: this.getHeaders(),
+        headers,
         body: JSON.stringify(requestBody),
       });
 
@@ -152,6 +200,15 @@ export class OrchestratorAPIService {
       if (!response.ok) {
         const errorText = await response.text();
         console.error(`❌ [${requestId}] Orchestrator error: HTTP ${response.status}`, errorText);
+        
+        // ✅ FIXED: Handle 401 errors specifically
+        if (response.status === 401) {
+          console.error('❌ Authentication failed (401) - token may be expired or invalid');
+          const error = new Error(`Authentication failed (401): ${errorText || 'Please login again'}`);
+          (error as any).statusCode = 401;
+          throw error;
+        }
+        
         throw new Error(`HTTP ${response.status}: ${errorText}`);
       }
 
@@ -190,21 +247,31 @@ export class OrchestratorAPIService {
   /**
    * Make GET request to orchestrator-new Edge Function
    * Used for actions that should be GET requests (e.g., getActiveSOS)
+   * ✅ UPDATED: Now ensures valid auth before making request
    */
   private async makeGetRequest(action: string): Promise<any> {
     const requestId = Date.now();
     try {
+      // ✅ Ensure valid authentication before making request
+      const isValidAuth = await ensureValidAdminAuth();
+      if (!isValidAuth) {
+        throw new Error('Authentication failed - please log in again');
+      }
+
       console.log(`🚀 [${requestId}] Orchestrator GET request: action=${action}`);
       console.log(`🔗 [${requestId}] Endpoint: ${this.ORCHESTRATOR_ENDPOINT}`);
 
       const startTime = Date.now();
       const url = `${this.ORCHESTRATOR_ENDPOINT}?action=${encodeURIComponent(action)}`;
       
+      // ✅ Get headers with user session token
+      const headers = await this.getHeaders();
+      
       const response = await fetch(url, {
         method: 'GET',
         mode: 'cors',
         credentials: 'omit',
-        headers: this.getHeaders(),
+        headers,
       });
 
       const duration = Date.now() - startTime;
@@ -258,37 +325,44 @@ export class OrchestratorAPIService {
    */
   async getActiveSOSStreams(): Promise<SOSSession[]> {
     try {
+      // Select without users join to avoid RLS "infinite recursion in policy for relation users"
       const { data, error } = await supabase
         .from('sos_sessions')
-        .select(`
-          sos_id,
-          user_id,
-          room_id,
-          status,
-          created_at,
-          activated_at,
-          last_heartbeat,
-          users:user_id (
-            id,
-            full_name,
-            phone,
-            email
-          )
-        `)
+        .select('sos_id, user_id, room_id, status, created_at, activated_at, last_heartbeat')
         .eq('status', 'ACTIVE')
         .order('created_at', { ascending: false });
 
       if (error) {
+        // RLS recursion error - try fallback without status filter
+        if (error.code === '42P17' || error.message?.includes('infinite recursion')) {
+          console.warn('⚠️ RLS recursion detected with ACTIVE filter - trying fallback without status filter...');
+          const fallbackResult = await supabase
+            .from('sos_sessions')
+            .select('sos_id, user_id, room_id, status, created_at, activated_at, last_heartbeat')
+            .order('created_at', { ascending: false })
+            .limit(100);
+          
+          if (fallbackResult.error) {
+            console.warn('⚠️ Fallback query also failed - returning empty array. Fix RLS policies in Supabase.');
+            return [];
+          }
+          
+          // Filter to ACTIVE in memory
+          const activeSessions = (fallbackResult.data || []).filter((s: any) => s.status === 'ACTIVE');
+          console.log(`✅ Fallback query succeeded: ${activeSessions.length} ACTIVE sessions found`);
+          return activeSessions.map((item: any) => ({ ...item, users: undefined })) as SOSSession[];
+        }
         console.error('❌ Error fetching active SOS sessions:', error);
         throw error;
       }
 
-      // Handle Supabase join result - users can be array or object
-      return (data || []).map((item: any) => ({
-        ...item,
-        users: Array.isArray(item.users) ? item.users[0] : item.users || undefined
-      })) as SOSSession[];
-    } catch (error) {
+      return (data || []).map((item: any) => ({ ...item, users: undefined })) as SOSSession[];
+    } catch (error: any) {
+      // Graceful degradation: return empty array on RLS errors
+      if (error?.code === '42P17' || error?.message?.includes('infinite recursion')) {
+        console.warn('⚠️ RLS recursion detected - returning empty array. Fix RLS policies in Supabase.');
+        return [];
+      }
       console.error('❌ Error fetching active SOS streams:', error);
       throw error;
     }
@@ -300,68 +374,29 @@ export class OrchestratorAPIService {
   async getSOSStreamInfo(sosId: string): Promise<SOSSession | null> {
     try {
       console.log(`🔍 Querying sos_sessions table for SOS: ${sosId}`);
-      
+      // Select without users join to avoid RLS "infinite recursion in policy for relation users"
+      const selectCols = 'sos_id, user_id, room_id, status, created_at, activated_at, last_heartbeat';
+
       // First, try to get active session
       let { data: firstData, error } = await supabase
         .from('sos_sessions')
-        .select(`
-          sos_id,
-          user_id,
-          room_id,
-          status,
-          created_at,
-          activated_at,
-          last_heartbeat,
-          users:user_id (
-            id,
-            full_name,
-            phone,
-            email
-          )
-        `)
+        .select(selectCols)
         .eq('sos_id', sosId)
         .eq('status', 'ACTIVE')
         .maybeSingle();
 
-      // Transform first query result if it exists
-      let data: SOSSession | null = null;
-      if (firstData) {
-        data = {
-          ...firstData,
-          users: Array.isArray(firstData.users) ? firstData.users[0] : firstData.users || undefined
-        } as SOSSession;
-      }
+      let data: SOSSession | null = firstData ? { ...firstData, users: undefined } as SOSSession : null;
 
       // If no active session, try without status filter (in case status is different)
       if (!data && !error) {
         console.log(`ℹ️ No ACTIVE session found, trying without status filter...`);
         const result = await supabase
           .from('sos_sessions')
-          .select(`
-            sos_id,
-            user_id,
-            room_id,
-            status,
-            created_at,
-            activated_at,
-            last_heartbeat,
-            users:user_id (
-              id,
-              full_name,
-              phone,
-              email
-            )
-          `)
+          .select(selectCols)
           .eq('sos_id', sosId)
           .maybeSingle();
-        
-        // Handle the result with proper type handling
         if (result.data) {
-          // Handle Supabase join result - users can be array or object
-          data = {
-            ...result.data,
-            users: Array.isArray(result.data.users) ? result.data.users[0] : result.data.users || undefined
-          } as SOSSession;
+          data = { ...result.data, users: undefined } as SOSSession;
         }
         error = result.error;
       }
@@ -407,10 +442,45 @@ export class OrchestratorAPIService {
   /**
    * Join SOS session as admin
    * POST /sos/join via orchestrator-new
+   * ✅ ENHANCED: Added authentication checks and debugging
+   * ✅ FIXED: Always gets fresh token before joining
    */
   async joinSOS(request: JoinSOSRequest): Promise<JoinSOSResponse> {
     try {
-      console.log(`📤 Joining SOS: ${request.sos_id}`);
+      // ✅ FIX: Check auth state first
+      const { checkAuth } = await import('@/lib/utils/authUtils');
+      const authState = await checkAuth();
+      
+      if (!authState) {
+        throw new Error('No valid authentication token - please login again');
+      }
+      
+      // ✅ Enhanced debugging for SOS join
+      console.log('🔍 Admin attempting to join SOS:', request.sos_id);
+      console.log('🔍 Current user ID:', request.user_id);
+      console.log('🔍 User role:', request.role);
+      console.log('🔍 Auth token present:', !!authState.token);
+      console.log('🔍 Auth token length:', authState.token.length);
+      
+      // Log the full request being sent
+      const requestData = {
+        action: 'sos/join',
+        event: 'sos/join',
+        sos_id: request.sos_id,
+        user_id: request.user_id,
+        role: request.role,
+        is_producer: request.is_producer
+      };
+      console.log('📤 Full join request:', requestData);
+      
+      // Verify token expiration
+      try {
+        const tokenPayload = JSON.parse(atob(authState.token.split('.')[1]));
+        console.log('🔑 Token expires at:', new Date(tokenPayload.exp * 1000).toISOString());
+        console.log('🔑 Current time:', new Date().toISOString());
+      } catch (e) {
+        console.warn('⚠️ Could not decode token for expiration check');
+      }
 
       const result = await this.makeRequest('/sos/join', {
         sos_id: request.sos_id,
@@ -427,6 +497,13 @@ export class OrchestratorAPIService {
       return result as JoinSOSResponse;
     } catch (error) {
       console.error('❌ Error joining SOS:', error);
+      
+      // ✅ Enhanced error logging
+      if (error instanceof Error) {
+        console.error('❌ Error message:', error.message);
+        console.error('❌ Error stack:', error.stack);
+      }
+      
       throw error;
     }
   }

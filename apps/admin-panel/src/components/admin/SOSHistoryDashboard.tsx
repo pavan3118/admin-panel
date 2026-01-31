@@ -228,24 +228,23 @@ export default function SOSHistoryDashboard({ onMapFocus }: SOSHistoryDashboardP
           const { data: data1, error: error1 } = await supabase
             .from('sos_alerts')
             .select('*')
-            .order('triggered_at', { ascending: false });
-          
+            .order('triggered_at', { ascending: false })
+            .range(0, 999);
           if (error1 && (error1.message?.includes('column') || error1.code === '42703')) {
-            // triggered_at doesn't exist, try created_at
             console.log('⚠️ triggered_at column not found, trying created_at...');
             const { data: data2, error: error2 } = await supabase
               .from('sos_alerts')
               .select('*')
-              .order('created_at', { ascending: false });
+              .order('created_at', { ascending: false })
+              .range(0, 999);
             directData = data2 || [];
             directError = error2;
           } else {
             directData = data1 || [];
             directError = error1;
           }
-          
           if (!directError && directData && directData.length > 0) {
-            console.log(`✅ Direct query found ${directData.length} alerts (no limit applied)`);
+            console.log(`✅ Direct query found ${directData.length} alerts (including past data)`);
             sosAlerts = directData as any[];
           } else if (directError) {
             console.error('❌ Direct query error:', directError);

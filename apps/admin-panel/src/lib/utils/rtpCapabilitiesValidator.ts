@@ -57,6 +57,12 @@ export function validateAndSanitizeRtpCapabilities(
       warnings.push(`Codec ${index} missing mimeType, filtering out`);
       return false;
     }
+    // Filter out RTX (retransmission) codecs — they cause "media codec not supported [mimeType:video/rtx]"
+    // RTX is not a media codec; device.load() / server validation can reject it. Keep only real media codecs.
+    if (codec.mimeType.toLowerCase() === 'video/rtx' || codec.mimeType.toLowerCase() === 'audio/rtx') {
+      warnings.push(`Codec ${index} RTX (${codec.mimeType}) filtered out — not a media codec`);
+      return false;
+    }
     if (!codec.clockRate) {
       warnings.push(`Codec ${index} missing clockRate, filtering out`);
       return false;

@@ -344,7 +344,8 @@ export class GeospatialService {
   }
 
   static createBoundingBox(points: [number, number][]): [number, number, number, number] {
-    return turf.bbox(turf.featureCollection(points.map(p => turf.point(p))));
+    const bbox = turf.bbox(turf.featureCollection(points.map(p => turf.point(p))));
+    return [bbox[0], bbox[1], bbox[2], bbox[3]];
   }
 
   // Subscribe to zone changes

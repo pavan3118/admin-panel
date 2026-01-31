@@ -33,7 +33,11 @@ export class SOSDataService {
         .in('id', userIds);
 
       if (usersError) {
-        console.warn('⚠️ Error fetching user data:', usersError);
+        if (usersError.code === '42P17' || usersError.message?.includes('infinite recursion')) {
+          console.warn('⚠️ RLS recursion on users table - returning alerts without user enrichment. Fix RLS policies in Supabase.');
+        } else {
+          console.warn('⚠️ Error fetching user data:', usersError);
+        }
         return alerts;
       }
 
@@ -43,6 +47,21 @@ export class SOSDataService {
         // Store the complete user object with all fields
         userMap.set(user.id, user);
       });
+
+      // Log missing users only once (to reduce console spam)
+      const missingUserIds = userIds.filter(id => !userMap.has(id));
+      if (missingUserIds.length > 0) {
+        // Use a Set to track logged user IDs (only log once per session)
+        if (!window.__loggedMissingUsers) {
+          window.__loggedMissingUsers = new Set();
+        }
+        missingUserIds.forEach(userId => {
+          if (!window.__loggedMissingUsers.has(userId)) {
+            console.warn(`⚠️ User ID ${userId} not found in users table (SOS alerts may reference non-existent users)`);
+            window.__loggedMissingUsers.add(userId);
+          }
+        });
+      }
 
       // Enrich alerts with complete user data
       return alerts.map(alert => {
@@ -123,70 +142,79 @@ export class SOSDataService {
     }
   }
 
-  // Fetch ALL SOS alerts with media data
+  /**
+   * Fetch ALL SOS alerts with media data (including past data).
+   * Uses explicit .range() and pagination so past records are not missed (Supabase default limit can hide older rows).
+   * If you still don't see past data: check Supabase RLS on sos_alerts — policies may filter by date or role.
+   */
   static async fetchAllSOSAlerts() {
     try {
-      console.log('🔍 Fetching all SOS alerts with media...');
+      console.log('🔍 Fetching all SOS alerts with media (including past data)...');
       
-      // Fetch SOS alerts first - no limit to get all records including past triggers
-      // Try triggered_at first (primary timestamp column), fallback to created_at if needed
       let alertsData: any[] = [];
       let alertsError: any = null;
-      let orderColumn = "triggered_at"; // Track which column we're using for ordering
-      
-      // First try with triggered_at (primary timestamp column per schema)
+      let orderColumn = "triggered_at";
+      const pageSize = 1000;
+
+      // First request: detect which column exists and get first page with explicit range
       const { data: data1, error: error1 } = await supabase
         .from("sos_alerts")
         .select("*")
-        .order("triggered_at", { ascending: false });
-      
+        .order("triggered_at", { ascending: false })
+        .range(0, pageSize - 1);
+
       if (error1 && (error1.message?.includes('column') || error1.code === '42703')) {
-        // triggered_at doesn't exist, try created_at
         console.log('⚠️ triggered_at column not found, trying created_at...');
         orderColumn = "created_at";
         const { data: data2, error: error2 } = await supabase
           .from("sos_alerts")
           .select("*")
-          .order("created_at", { ascending: false });
-        
+          .order("created_at", { ascending: false })
+          .range(0, pageSize - 1);
         alertsData = data2 || [];
         alertsError = error2;
       } else {
         alertsData = data1 || [];
         alertsError = error1;
       }
-      
-      // If we got data but it might be limited by Supabase's default (1000 rows),
-      // check if we need to fetch more pages
-      if (alertsData.length === 1000 && !alertsError) {
-        console.log(`⚠️ Reached Supabase default limit (1000 rows), fetching additional pages using ${orderColumn}...`);
+
+      // Always paginate to get ALL records (past data); don't rely on default limit
+      if (!alertsError && alertsData.length === pageSize) {
         let allData = [...alertsData];
-        let offset = 1000;
+        let offset = pageSize;
         let hasMore = true;
-        
         while (hasMore) {
           const { data: pageData, error: pageError } = await supabase
             .from("sos_alerts")
             .select("*")
             .order(orderColumn, { ascending: false })
-            .range(offset, offset + 999);
-          
-          if (pageError || !pageData || pageData.length === 0) {
+            .range(offset, offset + pageSize - 1);
+          if (pageError) {
+            // Handle RLS recursion errors during pagination
+            if (pageError.code === '42P17' || pageError.message?.includes('infinite recursion')) {
+              console.warn("⚠️ RLS recursion detected during pagination - stopping pagination");
+              hasMore = false;
+            } else {
+              hasMore = false;
+            }
+          } else if (!pageData || pageData.length === 0) {
             hasMore = false;
           } else {
             allData = [...allData, ...pageData];
-            offset += 1000;
-            if (pageData.length < 1000) {
-              hasMore = false; // Last page
-            }
+            offset += pageSize;
+            if (pageData.length < pageSize) hasMore = false;
           }
         }
-        
-        console.log(`📊 Fetched ${allData.length} total alerts (including pagination)`);
+        console.log(`📊 Fetched ${allData.length} total alerts (including past data)`);
         alertsData = allData;
       }
 
       if (alertsError) {
+        // Handle RLS recursion errors gracefully
+        if (alertsError.code === '42P17' || alertsError.message?.includes('infinite recursion')) {
+          console.warn("⚠️ RLS recursion detected in sos_alerts - returning empty array. Fix RLS policies in Supabase.");
+          return [];
+        }
         console.error("❌ Error fetching SOS alerts:", alertsError);
         console.error("Error details:", JSON.stringify(alertsError, null, 2));
         return [];
@@ -285,6 +313,32 @@ export class SOSDataService {
       console.error("❌ Error fetching active SOS alerts:", error);
       return [];
     }
+  }
+
+  /**
+   * Get active SOS events (for EmergencyMissionDashboard).
+   * Returns enriched alerts in event-like shape. Uses fetchActiveSOSAlerts under the hood.
+   */
+  static async getActiveSOSEvents() {
+    const alerts = await this.fetchActiveSOSAlerts();
+    return alerts.map((alert) => ({
+      ...alert,
+      created_at: alert.triggered_at || alert.created_at,
+      updated_at: alert.updated_at || alert.triggered_at,
+    }));
+  }
+
+  /**
+   * Get resolved SOS events (for SOSReportDashboard).
+   * Returns enriched resolved alerts in event-like shape. Uses fetchResolvedSOSAlerts under the hood.
+   */
+  static async getResolvedSOSEvents() {
+    const alerts = await this.fetchResolvedSOSAlerts();
+    return alerts.map((alert) => ({
+      ...alert,
+      created_at: alert.triggered_at || alert.created_at,
+      updated_at: alert.updated_at || alert.triggered_at,
+    }));
   }
 
   // Fetch alerts by date range

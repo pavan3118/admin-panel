@@ -186,39 +186,11 @@ export class WebRTCAdminHandler {
     try {
       console.log(`🔗 Creating peer connection for SOS: ${sosId}`);
 
-      // Create RTCPeerConnection with STUN + TURN servers
+      // Full ICE set: STUN + TURN UDP 3478 + TURNS 443 (admin, user, responder must match)
+      const { REQUIRED_ICE_SERVERS } = await import('@/lib/constants/iceServers');
       const peerConnection = new RTCPeerConnection({
-        iceServers: [
-          // STUN servers (for NAT discovery)
-          {
-            urls: [
-              'stun:stun.l.google.com:19302',
-              'stun:stun1.l.google.com:19302',
-              'stun:stun2.l.google.com:19302',
-            ]
-          },
-          // Free TURN servers (for traffic relay when direct connection fails)
-          {
-            urls: [
-              'turn:a.relay.metered.ca:80',
-              'turn:a.relay.metered.ca:80?transport=tcp',
-              'turn:a.relay.metered.ca:443',
-              'turn:a.relay.metered.ca:443?transport=tcp',
-            ],
-            username: 'openrelayproject',
-            credential: 'openrelayproject',
-          },
-          // Alternative TURN server
-          {
-            urls: [
-              'turn:openrelay.metered.ca:80',
-              'turn:openrelay.metered.ca:443',
-            ],
-            username: 'openrelayproject',
-            credential: 'openrelayproject',
-          },
-        ],
-        iceCandidatePoolSize: 10 // Improve ICE gathering
+        iceServers: REQUIRED_ICE_SERVERS,
+        iceCandidatePoolSize: 10
       });
 
       // Add transceivers to receive audio and video tracks

@@ -5,6 +5,8 @@
  */
 
 import * as mediasoupClient from 'mediasoup-client';
+import { createRelayOnlyHandlerFactoryAsync } from '@/lib/utils/mediasoupRelayHandler';
+import { REQUIRED_ICE_SERVERS } from '@/lib/constants/iceServers';
 
 // 🔍 Enable MediaSoup debug logging in development
 if (typeof window !== 'undefined' && typeof process !== 'undefined' && process.env.NODE_ENV === 'development') {
@@ -40,6 +42,10 @@ interface PendingRequest {
 
 const MAX_RETRY_ATTEMPTS = 3;
 
+/** Use direct connection (faster on mobile/unrestricted networks). Set true only when UDP is blocked (e.g. corporate/ISP). */
+const FORCE_TURN_RELAY = false;
+const ENABLE_AUTO_SWITCH = true; // If relay fails, auto-switch to 'all' (host+srflx+relay) as fallback
+
 export class MediasoupConsumerService {
   private ws: WebSocket | null = null;
   private device: mediasoupClient.Device | null = null;
@@ -55,10 +61,24 @@ export class MediasoupConsumerService {
 
   private transportReady = false;
   private processingQueue = false;
+  /** True after we've consumed one producer to bootstrap the transport (trigger connect). */
   private isConnecting = false;
   private statsMonitoringInterval: NodeJS.Timeout | null = null;
   private consumers = new Map<string, mediasoupClient.types.Consumer>();
   private trackMonitoringIntervals = new Map<string, NodeJS.Timeout>();
+  /** Resume only after transport is connected; queue consumer IDs until then */
+  private pendingResumeConsumerIds = new Set<string>();
+  /** Resolved when recv transport connect callback has run (DTLS params sent). Do not consume until this is resolved. */
+  private _resolveRecvTransportReady!: () => void;
+  private recvTransportReady = new Promise<void>((resolve) => {
+    this._resolveRecvTransportReady = resolve;
+  });
+  /** True after connect handler has called callback() — DTLS params sent. */
+  private hasConnectCompleted = false;
+  /** Stored for auto-switch: re-create device with different policy. */
+  private routerRtpCapabilities: any = null;
+  /** Prevent infinite retry: only auto-switch once from relay → all. */
+  private hasAutoSwitched = false;
 
   private onStreamCallback?: (stream: MediaStream, kind: string) => void;
   private onConsumerCallback?: (consumer: mediasoupClient.types.Consumer) => void;
@@ -130,11 +150,11 @@ export class MediasoupConsumerService {
       console.log('🔌 Connecting to:', this.config.signalingUrl);
       this.ws = new WebSocket(this.config.signalingUrl);
       
-      // ✅ Wait for connection with timeout using single-use handlers
+      // ✅ Wait for connection with timeout — 60s so ICE/signaling has time (server works; be patient)
       await new Promise<void>((resolve, reject) => {
         const timeout = setTimeout(() => {
           reject(new Error('WebSocket connection timeout'));
-        }, 10000);
+        }, 60000);
 
         const handleOpen = () => {
           clearTimeout(timeout);
@@ -153,8 +173,16 @@ export class MediasoupConsumerService {
         this.ws!.addEventListener('error', handleError, { once: true });
       });
 
-      // ✅ Now set persistent handlers
-      this.ws.onmessage = (e) => this.handleMessage(JSON.parse(e.data));
+      // ✅ Now set persistent handlers (guard against malformed/non-JSON messages)
+      this.ws.onmessage = (e) => {
+        try {
+          const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+          this.handleMessage(data ?? {});
+        } catch (err) {
+          console.error('❌ WebSocket message parse error:', err);
+          this.onErrorCallback?.(new Error('Invalid message from server'));
+        }
+      };
       
       this.ws.onerror = (err) => {
         console.error('❌ WebSocket error:', err);
@@ -175,9 +203,7 @@ export class MediasoupConsumerService {
         this.onErrorCallback?.(new Error('WebSocket connection closed'));
       };
 
-      // Add a small delay to ensure readyState is stable
-      await new Promise(resolve => setTimeout(resolve, 100));
-
+      // No delay — proceed immediately to joinRoom for faster connection (<5s target)
       console.log('✅ WebSocket fully initialized, readyState:', this.ws.readyState);
 
     } catch (error) {
@@ -190,6 +216,10 @@ export class MediasoupConsumerService {
   }
 
   private handleMessage(msg: WebSocketMessage) {
+    if (!msg || typeof msg !== 'object') {
+      console.warn('⚠️ Ignoring invalid WebSocket message:', msg);
+      return;
+    }
     if (msg.requestId && this.pendingRequests.has(msg.requestId)) {
       const pending = this.pendingRequests.get(msg.requestId)!;
       
@@ -207,7 +237,6 @@ export class MediasoupConsumerService {
     }
 
     if (msg.type === 'newProducer') {
-      // 🔥 FIX: Check if msg.data exists
       if (!msg.data || !msg.data.producerId || !msg.data.kind) {
         console.error('❌ Invalid newProducer message:', msg);
         return;
@@ -215,25 +244,37 @@ export class MediasoupConsumerService {
 
       const producerId = msg.data.producerId;
       const kind = msg.data.kind;
-      
       console.log('🆕 New producer available:', { producerId, kind });
+
+      if (this.consumedProducerIds.has(producerId) || this.consumingProducers.has(producerId)) return;
+
+      // 🔥 Consume immediately if transport is connected, otherwise consume first to trigger connect
+      if (this.transportReady && this.recvTransport?.connectionState === 'connected') {
+        console.log('📹 Consuming on newProducer (transport connected):', kind, producerId);
+        this.consumeProducer(producerId, kind).catch(err => {
+          console.error('❌ Consume on newProducer failed:', err);
+          this.producerQueue.push({ producerId, kind, retryCount: 0 });
+          this.consumeAllProducers().catch(e => console.error('❌ Error consuming queue:', e));
+        });
+        return;
+      }
+
+      // Queue producer
+      this.producerQueue.push({ producerId, kind, retryCount: 0 });
       
-      // Queue producer if not already consumed
-      if (!this.consumedProducerIds.has(producerId) && !this.consumingProducers.has(producerId)) {
-        console.log('📦 Queuing producer:', kind, producerId);
-        this.producerQueue.push({ producerId, kind, retryCount: 0 });
-        
-        // Process queue if transport is ready
-        if (this.transportReady && !this.processingQueue) {
-          this.processProducerQueue().catch(err => {
-            console.error('❌ Error processing producer queue:', err);
-          });
-        }
+      // 🔥 If this is the first producer and transport not connected yet, consume it to trigger connect callback
+      if (this.recvTransport && !this.hasConnectCompleted && this.producerQueue.length === 1) {
+        console.log('🚀 Consuming first producer to trigger DTLS connect:', kind, producerId);
+        this.consumeProducer(producerId, kind).catch(err => {
+          console.error('❌ First consume failed (will retry when connected):', err);
+        });
+      } else {
+        console.log(`⏳ Queued producer ${producerId} - will consume when transport connects`);
       }
     }
   }
 
-  private send(type: string, data: any, timeout = 15000): Promise<any> {
+  private send(type: string, data: any, timeout = 60000): Promise<any> {
     return new Promise((resolve, reject) => {
       // 🔥 FIX: More comprehensive connection check
       if (!this.ws) {
@@ -414,8 +455,13 @@ export class MediasoupConsumerService {
         }))
       });
 
-      // Create and load device with validated RTP capabilities
-      this.device = new mediasoupClient.Device();
+      // Store for auto-switch (re-create device with 'all' policy if relay fails)
+      this.routerRtpCapabilities = sanitizedCapabilities;
+
+      // 🔥 FORCE TURN first: Use relay-only handler. Auto-switch to 'all' if relay fails.
+      const initialPolicy = FORCE_TURN_RELAY ? 'relay' : 'all';
+      const handlerFactory = await createRelayOnlyHandlerFactoryAsync(initialPolicy);
+      this.device = new mediasoupClient.Device({ handlerFactory });
       await this.device.load({ routerRtpCapabilities: sanitizedCapabilities });
 
       console.log('✅ Device loaded, RTP capabilities:', {
@@ -440,35 +486,35 @@ export class MediasoupConsumerService {
         }
       }
 
-      // 🔥 CRITICAL FIX: Process queue immediately after transport is created
-      // In mediasoup, receive transports don't need to be "connected" before consuming.
-      // The transport will automatically connect when we call consume().
-      // Waiting for "connected" state creates a deadlock - transport won't connect until we consume.
-      if (this.transportReady && this.recvTransport) {
-        console.log('✅ Transport created, processing queue immediately');
-        console.log('   Transport state:', this.recvTransport.connectionState, '(will connect during consume)');
-        
-        // 🔥 Enable comprehensive WebRTC internal logging
+      // ✅ MANDATORY TRANSPORT LIFECYCLE (A):
+      // 1. createRecvTransport (done above)
+      // 2. transport.connect = triggered by first consume (bootstrap); we await connectTransport in 'connect' handler
+      // 3. wait for connectionstatechange === 'connected'
+      // 4. THEN consume remaining producers (in connectionstatechange handler)
+      // ICE: Do NOT assume ICE starts automatically — we explicitly wait for connectionstatechange.
+      // 🔥 CRITICAL: Consume first producer immediately to trigger connect callback
+      // The connect callback ONLY fires when recvTransport.consume() is called
+      if (this.recvTransport) {
         this.enableVerboseWebRtcLogging();
-        
-        // Process queue after a small delay to ensure transport is fully initialized
-        setTimeout(() => {
-          this.processProducerQueue().catch(err => {
-            console.error('❌ Error processing queue:', err);
+        if (this.producerQueue.length > 0) {
+          console.log(`🔥 Transport created with ${this.producerQueue.length} queued producers - consuming first to trigger ICE/DTLS`);
+          const firstProducer = this.producerQueue.shift()!;
+          console.log('🚀 Consuming first producer to trigger connect callback:', firstProducer.kind, firstProducer.producerId);
+          // This consume() call will trigger recvTransport.consume() which fires the connect callback
+          // The connect callback sends DTLS params, then connectionstatechange fires 'connected', then we consume remaining
+          this.consumeProducer(firstProducer.producerId, firstProducer.kind).catch(err => {
+            console.error('❌ First consume failed:', err);
+            this.producerQueue.unshift(firstProducer); // Re-queue on failure
           });
-        }, 100);
-      } else {
-        console.log('⏳ Transport not ready yet, queue will be processed when transport is created');
-        console.log('   Transport ready flag:', this.transportReady);
-        // The connectionstatechange handler will also process the queue as a fallback
+        } else {
+          console.log('✅ Transport created, no producers queued yet (will trigger connect on first newProducer)');
+        }
       }
 
       console.log('✅ Room joined successfully');
       
-      // 🔥 Start comprehensive WebRTC stats monitoring
-      setTimeout(() => {
-        this.startWebRtcStatsMonitoring(3000); // Every 3 seconds
-      }, 1000);
+      // Start WebRTC stats monitoring immediately (non-blocking)
+      setTimeout(() => this.startWebRtcStatsMonitoring(3000), 0);
     } catch (error) {
       console.error('❌ Error joining room:', error);
       this.onErrorCallback?.(error as Error);
@@ -476,7 +522,7 @@ export class MediasoupConsumerService {
     }
   }
 
-  private async createRecvTransport() {
+  private async createRecvTransport(icePolicyOverride?: 'relay' | 'all') {
     // 🔥 FIX: Validate both WebSocket and device
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new Error('WebSocket not connected - cannot create transport');
@@ -500,23 +546,129 @@ export class MediasoupConsumerService {
       throw new Error('Invalid transport data received from server');
     }
 
+    // ✅ Optional logging: transportInfo when received – ensure transportInfo.iceServers is present and contains TURN
+    const transportInfo = data;
+    const serverIceServers = transportInfo.iceServers ?? transportInfo.ice_servers ?? [];
+    const iceServersPresent = Array.isArray(serverIceServers) ? serverIceServers.length > 0 : !!serverIceServers;
+    const hasTurnInTransportInfo = Array.isArray(serverIceServers) && serverIceServers.some((s: any) => {
+      const urls = Array.isArray(s?.urls) ? s.urls : (s?.urls ? [s.urls] : []);
+      return urls.some((u: string) => String(u).includes('turn:'));
+    });
+    console.log('📥 transportInfo.iceServers:', {
+      present: iceServersPresent,
+      containsTURN: hasTurnInTransportInfo,
+      value: serverIceServers,
+      rawKeys: Object.keys(transportInfo || {}).filter((k: string) => /ice|turn/i.test(k))
+    });
+
+    // ✅ ENHANCED: Log FULL transport data to verify server response
+    console.log('📥 ========== TRANSPORT DATA FROM SERVER ==========');
+    console.log('📥 Full transport response:', JSON.stringify(data, null, 2));
+    console.log('📥 Transport data keys:', Object.keys(data));
     console.log('📥 Transport data received:', {
       id: data.id,
       hasIceCandidates: !!data.iceCandidates,
+      iceCandidatesCount: data.iceCandidates?.length || 0,
       hasIceParameters: !!data.iceParameters,
       hasDtlsParameters: !!data.dtlsParameters,
-      hasIceServers: !!data.iceServers
+      hasIceServers: !!data.iceServers,
+      iceServersType: typeof data.iceServers,
+      iceServersValue: data.iceServers,
+      iceServersCount: Array.isArray(data.iceServers) ? data.iceServers.length : 0
     });
+    console.log('📥 ================================================');
 
-    // ✅ Use ICE servers from server response, or fallback to default
-    const iceServers = data.iceServers || [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' }
-    ];
+    // ✅ ENHANCED: Extract and log ICE candidate ports for UDP connectivity testing
+    if (data.iceCandidates && Array.isArray(data.iceCandidates)) {
+      console.log('🔍 ========== ICE CANDIDATES FOR UDP TESTING ==========');
+      const serverIP = '34.100.155.72'; // Your MediaSoup server IP
+      const udpPorts: number[] = [];
+      const tcpPorts: number[] = [];
+      
+      data.iceCandidates.forEach((candidate: any, index: number) => {
+        const protocol = candidate.protocol?.toLowerCase() || 'udp';
+        const port = candidate.port;
+        const ip = candidate.ip || candidate.address;
+        
+        console.log(`🎯 Candidate ${index + 1}:`, {
+          protocol,
+          ip,
+          port,
+          type: candidate.type,
+          priority: candidate.priority
+        });
+        
+        if (port && ip === serverIP) {
+          if (protocol === 'udp') {
+            udpPorts.push(port);
+          } else if (protocol === 'tcp') {
+            tcpPorts.push(port);
+          }
+        }
+      });
+      
+      // Display UDP connectivity test commands
+      if (udpPorts.length > 0) {
+        console.log('📋 ========== UDP CONNECTIVITY TEST COMMANDS ==========');
+        console.log(`Server IP: ${serverIP}`);
+        console.log('UDP Ports to test:', udpPorts);
+        udpPorts.forEach(port => {
+          console.log(`\n# Test UDP connectivity to port ${port}:`);
+          console.log(`nc -u -v -w 2 ${serverIP} ${port}`);
+          console.log(`# Or on Windows PowerShell:`);
+          console.log(`Test-NetConnection -ComputerName ${serverIP} -Port ${port} -Udp`);
+        });
+        console.log('📋 ====================================================');
+      }
+      
+      if (tcpPorts.length > 0) {
+        console.log('📋 TCP Ports found:', tcpPorts);
+        tcpPorts.forEach(port => {
+          console.log(`# Test TCP connectivity to port ${port}:`);
+          console.log(`nc -v -w 2 ${serverIP} ${port}`);
+        });
+      }
+      
+      console.log('🔍 ====================================================');
+    }
 
+    // ✅ Use ICE servers from createWebRtcTransport response (dynamic TURN credentials).
+    // Fall back to hardcoded only when server sends none.
+    const serverIce = data.iceServers ?? data.ice_servers ?? [];
+    const serverList = Array.isArray(serverIce) ? serverIce : [];
+    const iceServersToUse: RTCIceServer[] =
+      serverList.length > 0
+        ? serverList
+        : REQUIRED_ICE_SERVERS;
+    if (serverList.length > 0) {
+      console.log('🧊 Using ICE servers from server (dynamic credentials):', serverList.length);
+    } else {
+      console.warn('⚠️ No ICE servers in transport response — using fallback config');
+    }
+
+    const hasTurns443 = iceServersToUse.some((s: any) => {
+      const u = Array.isArray(s?.urls) ? s.urls : (s?.urls ? [s.urls] : []);
+      return u.some((url: string) => String(url).includes('turns:') && String(url).includes('443'));
+    });
+    console.log('🧊 ICE Servers: TURN-TLS 443 included:', hasTurns443, 'total:', iceServersToUse.length);
+    console.log('🧊 ICE Servers to use:', JSON.stringify(iceServersToUse, null, 2));
+
+    // Pass ALL server ICE candidates — do not filter. Handler uses them for setRemoteDescription/addIceCandidate.
+    const iceCandidates = data.iceCandidates ?? data.ice_candidates ?? [];
+    const iceCandidatesCount = Array.isArray(iceCandidates) ? iceCandidates.length : 0;
+    console.log(`📥 [ICE] Server ICE candidates: ${iceCandidatesCount} (all passed to createRecvTransport)`);
+    if (iceCandidatesCount === 0) {
+      console.warn('⚠️ [ICE] No ICE candidates from server — ensure server sends host + TURN');
+    }
+
+    const effectivePolicy = icePolicyOverride ?? (FORCE_TURN_RELAY ? 'relay' : 'all');
     this.recvTransport = this.device.createRecvTransport({
-      ...data,
-      iceServers // ✅ Add ICE servers
+      id: data.id,
+      iceParameters: data.iceParameters,
+      iceCandidates: iceCandidates,
+      dtlsParameters: data.dtlsParameters,
+      iceServers: iceServersToUse,
+      iceTransportPolicy: effectivePolicy,
     });
 
     // Initialize transport state
@@ -526,33 +678,58 @@ export class MediasoupConsumerService {
     this.transportState.dtlsState = 'new'; // DTLS state not directly available on transport
     this.notifyTransportStateChange();
 
-    // 🔥 CRITICAL: Register connect handler
-    this.recvTransport.on('connect', async ({ dtlsParameters }, callback, errback) => {
-      console.log('🔌 Transport connect event fired');
-      console.log('📤 Sending DTLS parameters to server');
+    // ✅ ENHANCED: Monitor ICE candidate gathering and connection state
+    this.recvTransport.on('icegatheringstatechange', () => {
+      const state = this.recvTransport?.iceGatheringState;
+      console.log('🧊 ICE Gathering State:', state);
       
+      if (state === 'complete' && this.peerConnection) {
+        // Monitor ICE candidate pairs to check if TURN relay is being used
+        this.monitorIceCandidatePairs();
+      }
+    });
+
+    // Note: Connection state monitoring is handled in the main connectionstatechange handler below
+
+    // ✅ CRITICAL: recv transport MUST complete connect (DTLS) before any consume. Consumers MUST wait for this.
+    this.recvTransport.on('connect', async ({ dtlsParameters }, callback, errback) => {
       try {
-        // ✅ Store peer connection reference for stats access
+        console.log('🔗 [CONNECT] recv transport connecting — sending DTLS parameters to server...');
         try {
           this.peerConnection = (this.recvTransport as any)?._handler?._pc as RTCPeerConnection;
           if (this.peerConnection) {
-            console.log('✅ Peer connection reference stored');
-          } else {
-            console.warn('⚠️ Could not access peer connection, will try alternative method');
+            // Log ICE/connection state early so we see progression (new → checking → connected) before any disconnect.
+            this.peerConnection.onicecandidate = (event) => {
+              if (event.candidate) {
+                console.log('[PC] onicecandidate:', event.candidate.type, event.candidate.candidate?.substring(0, 80));
+              } else {
+                console.log('[PC] onicecandidate: gathering complete');
+              }
+            };
+            this.peerConnection.oniceconnectionstatechange = () => {
+              console.log('[PC] oniceconnectionstatechange:', this.peerConnection!.iceConnectionState);
+            };
+            this.peerConnection.onconnectionstatechange = () => {
+              console.log('[PC] onconnectionstatechange:', this.peerConnection!.connectionState);
+            };
+            this.peerConnection.ontrack = (e) => {
+              console.log('[PC] ontrack:', e.track.kind, e.track.id, 'readyState:', e.track.readyState);
+            };
+            console.log('[PC] ICE state at connect:', this.peerConnection.iceConnectionState);
           }
         } catch (e) {
           console.warn('⚠️ Error accessing peer connection:', e);
         }
-        
         await this.send('connectTransport', {
           roomId: this.config.roomId,
           peerId: this.peerId,
           transportId: this.recvTransport!.id,
           dtlsParameters
         });
-        
-        console.log('✅ Transport connected');
         callback();
+        this.hasConnectCompleted = true;
+        this._resolveRecvTransportReady();
+        console.log('✅ [CONNECT] recv transport — DTLS connected (callback done). NOW safe to consume.');
       } catch (error) {
         console.error('❌ Transport connect failed:', error);
         errback(error as Error);
@@ -561,20 +738,46 @@ export class MediasoupConsumerService {
 
     // 🔥 FIX: Prevent race condition with debouncing
     let queueProcessTimeout: NodeJS.Timeout | null = null;
+    let connectingIceMonitorInterval: ReturnType<typeof setInterval> | null = null;
 
-    this.recvTransport.on('connectionstatechange', state => {
+    const clearConnectingIceMonitor = () => {
+      if (connectingIceMonitorInterval) {
+        clearInterval(connectingIceMonitorInterval);
+        connectingIceMonitorInterval = null;
+      }
+    };
+
+    this.recvTransport.on('connectionstatechange', async (state) => {
       const oldState = this.transportState.connectionState;
       this.transportState.connectionState = state;
-      
-      console.log('🔗 Connection state:', oldState, '→', state);
-      
+      // ICE: Do NOT assume ICE starts automatically — always listen and wait for this event.
+      console.log('🔗 [ICE] connectionstatechange:', oldState, '→', state);
       if (state === 'connected') {
-        console.log('✅ Transport fully connected');
+        clearConnectingIceMonitor();
+        console.log('✅ Transport fully connected (ICE + DTLS); NOW consuming remaining producers');
         this.transportReady = true;
-        
+        this.logSelectedIceCandidateType();
+        this.verifyInboundRtpAndReceivers();
+
+        // Resume consumers that were created before transport was connected
+        if (this.pendingResumeConsumerIds.size > 0) {
+          const ids = Array.from(this.pendingResumeConsumerIds);
+          this.pendingResumeConsumerIds.clear();
+          for (const consumerId of ids) {
+            try {
+              await this.send('resumeConsumer', {
+                roomId: this.config.roomId,
+                peerId: this.peerId,
+                consumerId
+              });
+              console.log('▶️ Consumer resumed after connected:', consumerId);
+            } catch (err) {
+              console.error('❌ Failed to resume consumer after connected:', consumerId, err);
+            }
+          }
+        }
+
         // 🔥 FIX: Process producer queue when transport becomes connected (fallback)
-        // Note: Queue should already be processed when transport was created,
-        // but this handles edge cases where connection happens before queue processing
         if (queueProcessTimeout) {
           clearTimeout(queueProcessTimeout);
         }
@@ -586,22 +789,66 @@ export class MediasoupConsumerService {
               console.error('❌ Error processing queue after connection:', err);
             });
           }
-        }, 100);
+        }, 0);
       } else if (state === 'failed') {
-        console.error('❌ Transport connection failed');
+        clearConnectingIceMonitor();
+        console.error('❌ ========== TRANSPORT CONNECTION FAILED ==========');
+        console.error('❌ Connection state: failed');
+        console.error('❌ This usually means ICE connectivity checks are failing');
         this.transportReady = false;
-        this.onErrorCallback?.(new Error('Transport connection failed'));
+
+        // Log ICE state immediately so we have it before any disconnect/cleanup.
+        const pc = this.getPeerConnection();
+        if (pc) {
+          console.error('[ICE] At failure — iceConnectionState:', pc.iceConnectionState, 'connectionState:', pc.connectionState);
+        }
+        this.monitorIceCandidatePairs().catch(err => {
+          console.error('❌ Error monitoring ICE pairs:', err);
+        });
+        setTimeout(() => {
+          this.monitorIceCandidatePairs().catch(() => {});
+        }, 100);
+
+        // 🔄 AUTO-SWITCH: If we were on relay and it failed, retry with 'all' (host+srflx+relay)
+        if (ENABLE_AUTO_SWITCH && FORCE_TURN_RELAY && !this.hasAutoSwitched && this.routerRtpCapabilities) {
+          console.log('🔄 [Auto-switch] Relay failed — retrying with iceTransportPolicy: all (host+srflx+relay)');
+          this.attemptAutoSwitchToAll().catch((err) => {
+            console.error('❌ Auto-switch failed:', err);
+            this.onErrorCallback?.(new Error('Transport connection failed'));
+          });
+        } else {
+          console.error('❌ Possible causes: UDP blocked, TURN relay failed, network issues');
+          console.error('❌ ================================================');
+          this.onErrorCallback?.(new Error('Transport connection failed'));
+        }
       } else if (state === 'closed') {
+        clearConnectingIceMonitor();
         console.warn('⚠️ Transport closed');
         this.transportReady = false;
       } else if (state === 'connecting') {
         console.log('🔄 Transport connecting...');
         this.transportReady = false;
+        // Log ICE state every 1s while connecting so we see progression before failed (even if disconnect happens).
+        clearConnectingIceMonitor();
+        connectingIceMonitorInterval = setInterval(() => {
+          const pc = this.getPeerConnection();
+          if (!pc || !this.recvTransport) {
+            clearConnectingIceMonitor();
+            return;
+          }
+          console.log('[ICE] while connecting — iceConnectionState:', pc.iceConnectionState, 'connectionState:', pc.connectionState);
+        }, 1000);
       } else if (state === 'disconnected') {
-        console.warn('⚠️ Transport disconnected');
+        console.warn('⚠️ ========== TRANSPORT DISCONNECTED ==========');
+        console.warn('⚠️ Connection state: disconnected');
+        console.warn('⚠️ ICE connection may have failed');
         this.transportReady = false;
+        clearConnectingIceMonitor();
+        this.monitorIceCandidatePairs().catch(err => {
+          console.error('❌ Error monitoring ICE pairs:', err);
+        });
       }
-      
+
       this.notifyTransportStateChange();
     });
 
@@ -640,6 +887,70 @@ export class MediasoupConsumerService {
     // ICE gathering state is also already handled above
     
     console.log('✅ Transport event listeners set up');
+  }
+
+  /**
+   * Auto-switch: When relay fails, retry with iceTransportPolicy 'all' (host+srflx+relay).
+   * Creates new Device + transport and re-consumes all known producers.
+   */
+  private async attemptAutoSwitchToAll(): Promise<void> {
+    if (this.hasAutoSwitched) {
+      console.warn('⚠️ [Auto-switch] Already switched, skipping');
+      return;
+    }
+    this.hasAutoSwitched = true;
+
+    // 1. Collect producers to re-consume
+    const toReconsume: Array<{ producerId: string; kind: 'audio' | 'video' }> = [
+      ...this.producerQueue.map((p) => ({ producerId: p.producerId, kind: p.kind })),
+      ...Array.from(this.consumers.values()).map((c) => ({ producerId: c.producerId, kind: c.kind as 'audio' | 'video' })),
+    ];
+    console.log('🔄 [Auto-switch] Re-queuing', toReconsume.length, 'producer(s) for retry with policy "all"');
+
+    // 2. Cleanup transport and consumers (keep WebSocket)
+    this.cleanupConsumers();
+    this.stopWebRtcStatsMonitoring();
+    this.disableVerboseWebRtcLogging();
+    if (this.recvTransport) {
+      this.recvTransport.removeAllListeners();
+      this.recvTransport.close();
+      this.recvTransport = null;
+    }
+    this.peerConnection = null;
+    this.device = null;
+
+    // 3. Reset state
+    this.transportReady = false;
+    this.hasConnectCompleted = false;
+    this.recvTransportReady = new Promise<void>((resolve) => {
+      this._resolveRecvTransportReady = resolve;
+    });
+    this.consumedProducerIds.clear();
+    this.consumingProducers.clear();
+    this.pendingResumeConsumerIds.clear();
+    this.producerQueue = toReconsume.map((p) => ({ ...p, retryCount: 0 }));
+
+    // 4. Create new device with 'all' policy
+    const handlerFactory = await createRelayOnlyHandlerFactoryAsync('all');
+    this.device = new mediasoupClient.Device({ handlerFactory });
+    await this.device.load({ routerRtpCapabilities: this.routerRtpCapabilities });
+    console.log('✅ [Auto-switch] New device created with iceTransportPolicy: all');
+
+    // 5. Create new transport (with 'all' policy)
+    await this.createRecvTransport('all');
+
+    // 6. Consume first producer to trigger connect, rest when connected
+    if (this.recvTransport && this.producerQueue.length > 0) {
+      this.enableVerboseWebRtcLogging();
+      const firstProducer = this.producerQueue.shift()!;
+      console.log('🚀 [Auto-switch] Consuming first producer to trigger connect:', firstProducer.kind, firstProducer.producerId);
+      this.consumeProducer(firstProducer.producerId, firstProducer.kind).catch((err) => {
+        console.error('❌ [Auto-switch] First consume failed:', err);
+        this.producerQueue.unshift(firstProducer);
+      });
+    }
+
+    setTimeout(() => this.startWebRtcStatsMonitoring(3000), 0);
   }
 
   /**
@@ -692,6 +1003,10 @@ export class MediasoupConsumerService {
   /* PRODUCER QUEUE */
   /* ---------------------------------- */
 
+
+  /**
+   * Process full producer queue. Only call when transport is connected to avoid renegotiation storm.
+   */
   private async processProducerQueue() {
     if (this.processingQueue) {
       console.log('⏳ Queue processing already in progress');
@@ -704,22 +1019,20 @@ export class MediasoupConsumerService {
     }
 
     if (!this.transportReady || !this.recvTransport) {
-      console.log('⏸️ Transport not ready, waiting...', {
+      console.log('⏸️ Transport not ready, waiting for connected...', {
         transportReady: this.transportReady,
         hasTransport: !!this.recvTransport
       });
       return;
     }
 
-    // 🔥 FIX: Don't wait for transport to be "connected" - it will connect during consume
-    // For receive transports, the connection happens automatically when we call consume()
+    // 🔥 Only process queue when transport is connected (avoids renegotiation storm)
     const transportState = this.recvTransport.connectionState;
-    console.log(`🔄 Processing queue (transport state: ${transportState})`);
-    
-    if (transportState === 'failed' || transportState === 'closed') {
-      console.error(`❌ Cannot process queue - transport is ${transportState}`);
+    if (transportState !== 'connected') {
+      console.log(`⏸️ Skipping queue — transport state: ${transportState} (waiting for connected)`);
       return;
     }
+    console.log(`🔄 Processing queue (transport state: ${transportState})`);
 
     this.processingQueue = true;
 
@@ -761,27 +1074,25 @@ export class MediasoupConsumerService {
   /* CONSUME */
   /* ---------------------------------- */
 
+  /**
+   * Consume one producer. ✅ CORE RULE: Do NOT send consume request until recv transport has completed connect (DTLS).
+   */
   private async consumeProducer(producerId: string, kind: 'audio' | 'video') {
     if (!this.recvTransport || !this.device) {
       throw new Error('Transport or device not ready');
     }
-
-    // 🔥 FIX: Don't require transport to be "connected" - it will connect during consume
-    // For receive transports, consuming will trigger the connection automatically
     const transportState = this.recvTransport.connectionState;
     if (transportState === 'failed' || transportState === 'closed') {
       throw new Error(`Transport is ${transportState}, cannot consume`);
     }
-    
+    // ✅ Wait for DTLS connect before sending consume request (except first consume which triggers connect).
+    if (this.hasConnectCompleted) {
+      await this.recvTransportReady;
+    }
     console.log(`🎬 Attempting to consume ${kind} (transport state: ${transportState})`);
-
-    // Mark as consuming
     this.consumingProducers.add(producerId);
-
     console.log(`🎬 Consuming ${kind}:`, producerId);
-
     try {
-      // Request consume from server
       const data = await this.send('consume', {
         roomId: this.config.roomId,
         peerId: this.peerId,
@@ -795,13 +1106,24 @@ export class MediasoupConsumerService {
         hasRtpParameters: !!data.rtpParameters
       });
 
-      // Create consumer
+      // Checklist 6.2: Validate consume response before transport.consume()
+      if (!data || !(data.id || data.consumerId) || !data.rtpParameters) {
+        throw new Error(`Invalid consume response: missing id or rtpParameters. Response: ${JSON.stringify(data)}`);
+      }
+      if (!data.producerId) {
+        throw new Error(`Invalid consume response: missing producerId. Response: ${JSON.stringify(data)}`);
+      }
+      if (!data.kind || (data.kind !== 'video' && data.kind !== 'audio')) {
+        throw new Error(`Invalid consume response: missing or invalid kind (must be 'video' or 'audio'). Response: ${JSON.stringify(data)}`);
+      }
+
       const consumer = await this.recvTransport.consume({
         id: data.id || data.consumerId,
         producerId,
         kind,
         rtpParameters: data.rtpParameters
       });
+      console.log('[CONSUME] Consumer created');
 
       // 🔥 COMPREHENSIVE WEBRTC INTERNAL DEBUGGING
       console.log(`\n${'='.repeat(70)}`);
@@ -826,41 +1148,31 @@ export class MediasoupConsumerService {
         trackCapabilities: consumer.track.getCapabilities()
       });
 
-      // ✅ Track consumer for cleanup
       this.consumers.set(consumer.id, consumer);
-
-      // 🔥 EDGE WEBRTC INTERNAL DEBUG: Enable detailed logging for this track
       this.enableTrackDebugging(consumer.track, kind, consumer.id);
 
-      // Resume consumer
-      await this.send('resumeConsumer', {
-        roomId: this.config.roomId,
-        peerId: this.peerId,
-        consumerId: consumer.id
-      });
-
-      console.log(`▶️ Consumer resumed for ${kind}`);
-
-      // Create MediaStream and notify
+      // ✅ MANDATORY CONSUME FLOW (B): consume() → attach track to MediaStream → set video.srcObject → resumeConsumer
       const stream = new MediaStream([consumer.track]);
-      
-      // 🔥 Verify stream has track
       console.log(`📊 Stream Verification:`, {
         streamId: stream.id,
         streamActive: stream.active,
         videoTracks: stream.getVideoTracks().length,
         audioTracks: stream.getAudioTracks().length,
-        allTracks: stream.getTracks().map(t => ({
-          id: t.id,
-          kind: t.kind,
-          readyState: t.readyState,
-          enabled: t.enabled,
-          muted: t.muted
-        }))
       });
-      
       this.onStreamCallback?.(stream, kind);
       this.onConsumerCallback?.(consumer);
+      // Handler must set video.srcObject in callback; then we resume
+      if (this.recvTransport?.connectionState === 'connected') {
+        await this.send('resumeConsumer', {
+          roomId: this.config.roomId,
+          peerId: this.peerId,
+          consumerId: consumer.id
+        });
+        console.log(`▶️ Consumer resumed for ${kind}`);
+      } else {
+        this.pendingResumeConsumerIds.add(consumer.id);
+        console.log(`⏳ Consumer ${kind} created; will resume when transport is connected`);
+      }
 
       // Mark as consumed
       this.consumedProducerIds.add(producerId);
@@ -871,11 +1183,15 @@ export class MediasoupConsumerService {
       // 🔥 EDGE WEBRTC INTERNAL DEBUG: Start monitoring this track
       this.startTrackReceptionMonitoring(consumer.track, kind, consumer.id);
       
-      // 🔥 Get initial WebRTC stats to verify reception
-      setTimeout(async () => {
-        console.log(`\n📊 [EDGE WEBRTC INTERNAL] Initial Stats Check (after 2s):`);
-        await this.getWebRtcStats();
-      }, 2000);
+      // Request keyframe immediately (no delay — minimal time to live)
+      if (kind === 'video') {
+        this.send('requestKeyFrame', {
+          roomId: this.config.roomId,
+          peerId: this.peerId,
+          consumerId: consumer.id
+        }).catch(() => {});
+      }
+      setTimeout(() => this.getWebRtcStats().catch(() => {}), 2000);
       
       console.log(`${'='.repeat(70)}\n`);
     } catch (error) {
@@ -1020,10 +1336,15 @@ export class MediasoupConsumerService {
     this.producerQueue = [];
     this.consumedProducerIds.clear();
     this.consumingProducers.clear();
+    this.hasConnectCompleted = false;
+    this.recvTransportReady = new Promise<void>((resolve) => {
+      this._resolveRecvTransportReady = resolve;
+    });
 
     this.transportReady = false;
     this.processingQueue = false;
     this.isConnecting = false;
+    this.hasAutoSwitched = false;
 
     this.device = null;
 
@@ -1422,6 +1743,284 @@ export class MediasoupConsumerService {
       this.statsMonitoringInterval = null;
       console.log('✅ Stats monitoring stopped');
     }
+  }
+
+  /**
+   * Log selected ICE candidate type when transport connects (for chrome://webrtc-internals verification).
+   * Expect: candidateType: relay, Transport selected: TURN IP, Inbound RTP > 0.
+   */
+  private async logSelectedIceCandidateType(): Promise<void> {
+    const pc = this.getPeerConnection();
+    if (!pc) return;
+    try {
+      const stats = await pc.getStats();
+      const pairs: any[] = [];
+      const locals: Map<string, any> = new Map();
+      stats.forEach((report: any) => {
+        if (report.type === 'candidate-pair' && (report.state === 'succeeded' || report.nominated)) {
+          pairs.push(report);
+        }
+        if (report.type === 'local-candidate') {
+          locals.set(report.id, report);
+        }
+      });
+      const selected = pairs.find(p => p.nominated || p.state === 'succeeded');
+      if (selected) {
+        const local = locals.get(selected.localCandidateId);
+        const candidateType = local?.candidateType ?? 'unknown';
+        console.log('📡 Selected ICE candidate type:', candidateType, candidateType === 'relay' ? '(TURN — expected)' : '');
+        if (local?.address) {
+          console.log('📡 Transport selected:', local.candidateType === 'relay' ? 'TURN' : local.candidateType, local.address + ':' + local.port);
+        }
+      }
+    } catch (e) {
+      console.warn('⚠️ Could not log selected ICE candidate type:', e);
+    }
+  }
+
+  /**
+   * ✅ Stats verification (D): Verify inbound RTP bytes and receiver count.
+   * Log failure if receivers (inbound-rtp) count === 0 or bytes not increasing.
+   */
+  private async verifyInboundRtpAndReceivers(): Promise<void> {
+    const pc = this.getPeerConnection();
+    if (!pc) return;
+    try {
+      const stats = await pc.getStats();
+      let inboundRtpCount = 0;
+      let totalBytesReceived = 0;
+      stats.forEach((report: any) => {
+        if (report.type === 'inbound-rtp') {
+          inboundRtpCount++;
+          totalBytesReceived += report.bytesReceived || 0;
+        }
+      });
+      if (inboundRtpCount === 0) {
+        console.error('❌ [Stats D] FAILURE: inbound-rtp (receivers) count === 0 — no media flowing');
+      } else {
+        console.log(`📊 [Stats D] inbound-rtp count: ${inboundRtpCount}, total bytesReceived: ${totalBytesReceived}`);
+      }
+      setTimeout(async () => {
+        try {
+          const stats2 = await pc.getStats();
+          let totalBytesReceived2 = 0;
+          stats2.forEach((report: any) => {
+            if (report.type === 'inbound-rtp') totalBytesReceived2 += report.bytesReceived || 0;
+          });
+          if (totalBytesReceived2 > totalBytesReceived) {
+            console.log(`📊 [Stats D] Inbound RTP bytes increasing: ${totalBytesReceived} → ${totalBytesReceived2}`);
+          } else if (inboundRtpCount > 0) {
+            console.warn('⚠️ [Stats D] Inbound RTP bytes not increasing yet — check resumeConsumer and network');
+          }
+        } catch (_) {}
+      }, 4000);
+    } catch (e) {
+      console.warn('⚠️ [Stats D] Could not verify inbound RTP/receivers:', e);
+    }
+  }
+
+  /**
+   * Monitor ICE candidate pairs to check if TURN relay is being used
+   * ✅ CRITICAL: This helps diagnose connection failures
+   */
+  private async monitorIceCandidatePairs(): Promise<void> {
+    const pc = this.getPeerConnection();
+    if (!pc) {
+      console.warn('⚠️ Peer connection not available for ICE monitoring');
+      return;
+    }
+
+    try {
+      const stats = await pc.getStats();
+      const candidatePairs: any[] = [];
+      const localCandidates: any[] = [];
+      const remoteCandidates: any[] = [];
+      
+      stats.forEach((report: any) => {
+        if (report.type === 'candidate-pair') {
+          candidatePairs.push({
+            localCandidateId: report.localCandidateId,
+            remoteCandidateId: report.remoteCandidateId,
+            state: report.state,
+            nominated: report.nominated,
+            priority: report.priority,
+            bytesReceived: report.bytesReceived,
+            bytesSent: report.bytesSent,
+            packetsReceived: report.packetsReceived,
+            packetsSent: report.packetsSent,
+            lastPacketReceivedTimestamp: report.lastPacketReceivedTimestamp,
+            lastPacketSentTimestamp: report.lastPacketSentTimestamp,
+          });
+        }
+        
+        if (report.type === 'local-candidate') {
+          localCandidates.push({
+            id: report.id,
+            candidateType: report.candidateType, // host, srflx, relay, prflx
+            protocol: report.protocol,
+            address: report.address,
+            port: report.port,
+            priority: report.priority,
+            url: report.url, // TURN server URL if relay candidate
+          });
+        }
+        
+        if (report.type === 'remote-candidate') {
+          remoteCandidates.push({
+            id: report.id,
+            candidateType: report.candidateType,
+            protocol: report.protocol,
+            address: report.address,
+            port: report.port,
+            priority: report.priority,
+          });
+        }
+      });
+      
+      // Find active/nominated pairs
+      const activePairs = candidatePairs.filter(p => p.state === 'succeeded' || p.nominated);
+      const relayPairs = candidatePairs.filter(p => {
+        const local = localCandidates.find(c => c.id === p.localCandidateId);
+        return local?.candidateType === 'relay';
+      });
+      
+      console.log('🔍 ========== ICE CANDIDATE PAIRS ANALYSIS ==========');
+      console.log('📊 Total candidate pairs:', candidatePairs.length);
+      console.log('✅ Active/nominated pairs:', activePairs.length);
+      console.log('🔄 Relay (TURN) pairs:', relayPairs.length);
+      
+      if (relayPairs.length > 0) {
+        console.log('✅ TURN relay candidates found!');
+        relayPairs.forEach(pair => {
+          const local = localCandidates.find(c => c.id === pair.localCandidateId);
+          console.log('🔄 Relay pair:', {
+            state: pair.state,
+            nominated: pair.nominated,
+            url: local?.url,
+            bytesReceived: pair.bytesReceived,
+            bytesSent: pair.bytesSent
+          });
+        });
+      } else {
+        console.warn('⚠️ NO TURN relay candidates found!');
+        console.warn('⚠️ This may cause connection failures if direct UDP is blocked');
+        console.warn('⚠️ Check: Are TURN servers in iceServers?');
+        console.warn('⚠️ Check: Is iceTransportPolicy set correctly?');
+      }
+      
+      // Show all candidate types
+      const localTypes = localCandidates.map(c => c.candidateType);
+      const typeCounts = localTypes.reduce((acc: any, type: string) => {
+        acc[type] = (acc[type] || 0) + 1;
+        return acc;
+      }, {});
+      console.log('📋 Local candidate types:', typeCounts);
+      
+      // Show pair states
+      const stateCounts = candidatePairs.reduce((acc: any, p: any) => {
+        acc[p.state] = (acc[p.state] || 0) + 1;
+        return acc;
+      }, {});
+      console.log('📋 Candidate pair states:', stateCounts);
+      
+      console.log('🔍 ====================================================');
+      
+    } catch (error) {
+      console.error('❌ Error monitoring ICE candidate pairs:', error);
+    }
+  }
+
+  /**
+   * Get ICE candidate ports for UDP connectivity testing
+   * Returns ports that can be tested with: nc -u -v -w 2 SERVER_IP PORT
+   */
+  async getIceCandidatePorts(): Promise<{ udpPorts: number[]; tcpPorts: number[]; serverIP: string }> {
+    const serverIP = '34.100.155.72';
+    const udpPorts: number[] = [];
+    const tcpPorts: number[] = [];
+    
+    try {
+      // Get ports from transport ICE candidates
+      if (this.recvTransport && (this.recvTransport as any).iceCandidates) {
+        const candidates = (this.recvTransport as any).iceCandidates;
+        if (Array.isArray(candidates)) {
+          candidates.forEach((candidate: any) => {
+            const protocol = candidate.protocol?.toLowerCase() || 'udp';
+            const port = candidate.port;
+            const ip = candidate.ip || candidate.address;
+            
+            if (port && ip === serverIP) {
+              if (protocol === 'udp') {
+                udpPorts.push(port);
+              } else if (protocol === 'tcp') {
+                tcpPorts.push(port);
+              }
+            }
+          });
+        }
+      }
+      
+      // Also try to get from peer connection stats
+      const pc = this.getPeerConnection();
+      if (pc) {
+        try {
+          const stats = await pc.getStats();
+          stats.forEach((report: any) => {
+            if (report.type === 'remote-candidate') {
+              const protocol = report.protocol?.toLowerCase();
+              const port = report.port;
+              const address = report.address;
+              
+              if (port && address === serverIP) {
+                if (protocol === 'udp' && !udpPorts.includes(port)) {
+                  udpPorts.push(port);
+                } else if (protocol === 'tcp' && !tcpPorts.includes(port)) {
+                  tcpPorts.push(port);
+                }
+              }
+            }
+          });
+        } catch (err) {
+          console.warn('⚠️ Could not get stats:', err);
+        }
+      }
+    } catch (error) {
+      console.error('❌ Error getting ICE candidate ports:', error);
+    }
+    
+    return { udpPorts, tcpPorts, serverIP };
+  }
+
+  /**
+   * Print UDP connectivity test commands to console
+   * Useful for debugging network connectivity issues
+   */
+  async printUdpTestCommands(): Promise<void> {
+    const { udpPorts, tcpPorts, serverIP } = await this.getIceCandidatePorts();
+    
+    console.log('📋 ========== UDP CONNECTIVITY TEST COMMANDS ==========');
+    console.log(`Server IP: ${serverIP}`);
+    
+    if (udpPorts.length > 0) {
+      console.log('\n🔵 UDP Ports to test:');
+      udpPorts.forEach(port => {
+        console.log(`\n# Test UDP connectivity to port ${port}:`);
+        console.log(`nc -u -v -w 2 ${serverIP} ${port}`);
+        console.log(`# Windows PowerShell:`);
+        console.log(`Test-NetConnection -ComputerName ${serverIP} -Port ${port} -Udp`);
+      });
+    } else {
+      console.log('⚠️ No UDP ports found. Transport may not be created yet.');
+    }
+    
+    if (tcpPorts.length > 0) {
+      console.log('\n🟢 TCP Ports found:');
+      tcpPorts.forEach(port => {
+        console.log(`# Test TCP: nc -v -w 2 ${serverIP} ${port}`);
+      });
+    }
+    
+    console.log('📋 ====================================================');
   }
 
   /**

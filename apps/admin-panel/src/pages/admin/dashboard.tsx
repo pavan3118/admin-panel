@@ -4058,9 +4058,16 @@ const AdminDashboard: React.FC = () => {
                                        `User ${event.user_id?.substring(0, 8) || 'Unknown'}` ||
                                        'Unknown User';
                         
-                        // Log if user data is missing for debugging
-                        if (!event.user) {
-                          console.warn(`⚠️ Event ${event.id} missing user object. User ID: ${event.user_id}`);
+                        // Log if user data is missing for debugging (only once per user ID to reduce console spam)
+                        if (!event.user && event.user_id) {
+                          // Use a Set to track logged user IDs (only log once per user ID)
+                          if (!window.__loggedMissingUsers) {
+                            window.__loggedMissingUsers = new Set();
+                          }
+                          if (!window.__loggedMissingUsers.has(event.user_id)) {
+                            console.warn(`⚠️ User data missing for user ID: ${event.user_id} (this user may not exist in the users table)`);
+                            window.__loggedMissingUsers.add(event.user_id);
+                          }
                         }
                         
                         const triggerTime = event.triggered_at || event.created_at;

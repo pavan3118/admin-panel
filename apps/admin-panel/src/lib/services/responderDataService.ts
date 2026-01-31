@@ -130,8 +130,6 @@ export async function getResponderProfiles(filters?: {
           phone_number,
           email,
           full_name,
-          first_name,
-          last_name,
           avatar_url,
           is_verified,
           is_active
@@ -168,6 +166,16 @@ export async function getResponderProfiles(filters?: {
     return {
       data: (data || []).map((r) => {
         const user = Array.isArray(r.users) ? r.users[0] : r.users;
+        
+        // Create a composite name with multiple fallbacks
+        const compositeName = user?.name || 
+                              user?.full_name || 
+                              (user?.first_name && user?.last_name ? `${user.first_name} ${user.last_name}` : '') ||
+                              r.organization_name || 
+                              r.badge_number ||
+                              `Responder ${r.user_id?.substring(0, 8)}` ||
+                              'Unknown Responder';
+        
         return {
           id: r.id,
           user_id: r.user_id,
@@ -181,12 +189,12 @@ export async function getResponderProfiles(filters?: {
           total_responses: r.total_responses || 0,
           created_at: r.created_at,
           updated_at: r.updated_at,
-          // User data from users table
-          name: user?.name || user?.full_name || null,
+          // User data from users table with improved fallbacks
+          name: compositeName,
           phone: user?.phone || user?.phone_number || null,
           phone_number: user?.phone_number || user?.phone || null,
           email: user?.email || null,
-          full_name: user?.full_name || null,
+          full_name: compositeName,
           first_name: user?.first_name || null,
           last_name: user?.last_name || null,
           avatar_url: user?.avatar_url || null,
@@ -244,8 +252,6 @@ export async function getRespondersWithLocations(filters?: {
           phone_number,
           email,
           full_name,
-          first_name,
-          last_name,
           avatar_url,
           is_verified,
           is_active
@@ -254,6 +260,48 @@ export async function getRespondersWithLocations(filters?: {
       .eq('verification_status', 'verified');
 
     if (respondersError) {
+      // If RLS recursion or users join fails, try fallback without users join
+      if (respondersError.code === '42P17' || respondersError.message?.includes('infinite recursion') || respondersError.message?.includes('does not exist')) {
+        console.warn('⚠️ Responder query failed (RLS or column issue) - trying fallback without users join...');
+        const { data: fallbackResponders, error: fallbackError } = await supabase
+          .from('responders')
+          .select(`
+            id, 
+            user_id, 
+            organization_name, 
+            badge_number, 
+            vehicle_type, 
+            is_available, 
+            is_on_duty, 
+            verification_status, 
+            rating, 
+            total_responses, 
+            created_at, 
+            updated_at
+          `)
+          .eq('verification_status', 'verified');
+        
+        if (fallbackError) {
+          console.error('Error fetching responders (fallback also failed):', fallbackError);
+          return { data: [], error: fallbackError };
+        }
+        
+        // Return responders without user data - use responder table fields as fallback
+        return { 
+          data: (fallbackResponders || []).map((r: any) => ({
+            ...r,
+            name: r.organization_name || r.badge_number || `Responder ${r.user_id?.substring(0, 8)}` || 'Unknown',
+            full_name: r.organization_name || r.badge_number || `Responder ${r.user_id?.substring(0, 8)}` || 'Unknown',
+            phone: null,
+            phone_number: null,
+            email: null,
+            avatar_url: null,
+            is_verified: null,
+            is_active: null
+          })),
+          error: null 
+        };
+      }
       console.error('Error fetching responders:', respondersError);
       return { data: [], error: respondersError };
     }
@@ -328,6 +376,14 @@ export async function getRespondersWithLocations(filters?: {
         // Extract user data (handle both array and object formats)
         const user = Array.isArray(responder.users) ? responder.users[0] : responder.users;
 
+        // Create a composite name with multiple fallbacks
+        const compositeName = user?.name || 
+                              user?.full_name || 
+                              (user?.first_name && user?.last_name ? `${user.first_name} ${user.last_name}` : '') ||
+                              responder.organization_name || 
+                              responder.badge_number ||
+                              `Responder ${responder.user_id?.substring(0, 8)}`;
+
         const result: ResponderWithLocation = {
           id: responder.id,
           user_id: responder.user_id,
@@ -347,12 +403,12 @@ export async function getRespondersWithLocations(filters?: {
           accuracy: location.accuracy,
           speed: location.speed,
           heading: location.heading,
-          // User data from users table
-          name: user?.name || user?.full_name || undefined,
+          // User data from users table with improved fallbacks
+          name: compositeName,
           phone: user?.phone || user?.phone_number || undefined,
           phone_number: user?.phone_number || user?.phone || undefined,
           email: user?.email || undefined,
-          full_name: user?.full_name || undefined,
+          full_name: compositeName,
           first_name: user?.first_name || undefined,
           last_name: user?.last_name || undefined,
           avatar_url: user?.avatar_url || undefined,
@@ -484,8 +540,6 @@ export async function getResponderById(userId: string): Promise<{
           phone_number,
           email,
           full_name,
-          first_name,
-          last_name,
           avatar_url,
           is_verified,
           is_active
@@ -511,6 +565,15 @@ export async function getResponderById(userId: string): Promise<{
     // Extract user data (handle both array and object formats)
     const user = Array.isArray(responder.users) ? responder.users[0] : responder.users;
 
+    // Create a composite name with multiple fallbacks
+    const compositeName = user?.name || 
+                          user?.full_name || 
+                          (user?.first_name && user?.last_name ? `${user.first_name} ${user.last_name}` : '') ||
+                          responder.organization_name || 
+                          responder.badge_number ||
+                          `Responder ${responder.user_id?.substring(0, 8)}` ||
+                          'Unknown Responder';
+
     const result: ResponderWithLocation = {
       id: responder.id,
       user_id: responder.user_id,
@@ -530,12 +593,12 @@ export async function getResponderById(userId: string): Promise<{
       accuracy: location?.accuracy,
       speed: location?.speed,
       heading: location?.heading,
-      // User data from users table
-      name: user?.name || user?.full_name || null,
+      // User data from users table with improved fallbacks
+      name: compositeName,
       phone: user?.phone || user?.phone_number || null,
       phone_number: user?.phone_number || user?.phone || null,
       email: user?.email || null,
-      full_name: user?.full_name || null,
+      full_name: compositeName,
       first_name: user?.first_name || null,
       last_name: user?.last_name || null,
       avatar_url: user?.avatar_url || null,

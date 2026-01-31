@@ -97,6 +97,7 @@ export const MapMyIndiaMap: React.FC<MapMyIndiaMapProps> = ({
   const poiMarkersRef = useRef<{ [key: string]: L.Marker }>({});
   const infoCardTooltipsRef = useRef<{ [key: string]: L.Tooltip }>({});
   const hoverTimeoutRef = useRef<{ [key: string]: NodeJS.Timeout }>({});
+  const lastMarkerSignatureRef = useRef<string | null>(null);
   const [mapLoaded, setMapLoaded] = useState(false);
   const [myLocation, setMyLocation] = useState<{ lat: number; lng: number; accuracy?: number } | null>(null);
   const [isGettingLocation, setIsGettingLocation] = useState(false);
@@ -477,9 +478,15 @@ export const MapMyIndiaMap: React.FC<MapMyIndiaMapProps> = ({
     });
   }, [markers, filters]);
 
-  // Update markers
+  // Update markers (only when the set of marker ids changes to avoid redundant re-renders)
   useEffect(() => {
     if (!map.current || !mapLoaded) return;
+
+    const signature = filteredMarkers.map(m => m.id).sort().join(',');
+    if (lastMarkerSignatureRef.current === signature && Object.keys(markersRef.current).length === filteredMarkers.length) {
+      return;
+    }
+    lastMarkerSignatureRef.current = signature;
 
     // Track which popups are currently open before clearing markers
     const openPopupMarkerIds = new Set<string>();

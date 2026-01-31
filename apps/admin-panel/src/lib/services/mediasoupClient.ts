@@ -17,6 +17,8 @@
 
 import * as mediasoupClient from 'mediasoup-client';
 import { MediasoupSignalingService } from './mediasoupSignalingService';
+import { createRelayOnlyHandlerFactoryAsync } from '@/lib/utils/mediasoupRelayHandler';
+import { REQUIRED_ICE_SERVERS } from '@/lib/constants/iceServers';
 
 export type MediaKind = 'audio' | 'video';
 
@@ -44,6 +46,9 @@ export interface MediasoupClientCallbacks {
   onConnectionStateChange?: (state: string) => void;
   onError?: (error: Error) => void;
 }
+
+/** Force TURN relay in restricted networks. Not optional. */
+const FORCE_TURN_RELAY = true;
 
 export class MediasoupClient {
   private device: mediasoupClient.types.Device | null = null;
@@ -89,8 +94,9 @@ export class MediasoupClient {
       const { validateAndSanitizeRtpCapabilities } = await import('@/lib/utils/rtpCapabilitiesValidator');
       const sanitizedCapabilities = validateAndSanitizeRtpCapabilities(routerRtpCapabilities);
       
-      // Load device with router capabilities (now with validated header extensions)
-      this.device = new mediasoupClient.Device();
+      // Create device with relay-only handler so iceTransportPolicy is enforced at PC level
+      const handlerFactory = await createRelayOnlyHandlerFactoryAsync();
+      this.device = new mediasoupClient.Device({ handlerFactory });
       await this.device.load({ routerRtpCapabilities: sanitizedCapabilities });
       
       this.rtpCapabilities = this.device.rtpCapabilities;
@@ -151,10 +157,15 @@ export class MediasoupClient {
         iceCandidates: mediasoupClient.types.IceCandidate[];
         dtlsParameters: mediasoupClient.types.DtlsParameters;
         sctpParameters?: mediasoupClient.types.SctpParameters;
+        iceServers?: RTCIceServer[];
       }>({
         type: 'createTransport',
         data: { direction: 'recv' }
       });
+
+      // ✅ REQUIRED: Always include TURN-TLS 443 (do not rely only on UDP)
+      const serverIce = transportData.iceServers ?? [];
+      const iceServers = [...REQUIRED_ICE_SERVERS, ...(Array.isArray(serverIce) ? serverIce : [])];
 
       // Create receive transport on device
       this.recvTransport = this.device.createRecvTransport({
@@ -163,6 +174,8 @@ export class MediasoupClient {
         iceCandidates: transportData.iceCandidates,
         dtlsParameters: transportData.dtlsParameters,
         sctpParameters: transportData.sctpParameters,
+        iceServers,
+        iceTransportPolicy: FORCE_TURN_RELAY ? 'relay' : 'all',
       });
 
       // Handle transport events
@@ -213,18 +226,23 @@ export class MediasoupClient {
         iceCandidates: mediasoupClient.types.IceCandidate[];
         dtlsParameters: mediasoupClient.types.DtlsParameters;
         sctpParameters?: mediasoupClient.types.SctpParameters;
+        iceServers?: RTCIceServer[];
       }>({
         type: 'createTransport',
         data: { direction: 'send' }
       });
 
-      // Create send transport on device
+      const serverIce = transportData.iceServers ?? [];
+      const iceServers = [...REQUIRED_ICE_SERVERS, ...(Array.isArray(serverIce) ? serverIce : [])];
+
+      // Create send transport on device (TURN-TLS 443 included)
       this.sendTransport = this.device.createSendTransport({
         id: transportData.id,
         iceParameters: transportData.iceParameters,
         iceCandidates: transportData.iceCandidates,
         dtlsParameters: transportData.dtlsParameters,
         sctpParameters: transportData.sctpParameters,
+        iceServers,
       });
 
       // Handle transport events

@@ -14,6 +14,7 @@
 
 import { MediaSoupAdminClient, MediaTrack } from './mediasoupAdminClient';
 import { orchestratorAPI, JoinSOSResponse } from './orchestratorAPI';
+import { refreshAdminSession } from '@/lib/utils/authUtils';
 
 export interface MediaSoupConnection {
   sosId: string;
@@ -110,19 +111,26 @@ export class MediaSoupAdminHandler {
           console.log(`ℹ️ Already connected to SOS: ${sosId}`);
           return;
         }
-        // If connection exists but is in failed/closed state, remove it and reconnect
+        // If connection exists but is in failed/closed state, remove it and reconnect (no leave sent)
         console.log(`🔄 Reconnecting to SOS: ${sosId} (previous connection ${existingConnection?.connectionState})`);
-        await this.leaveSOS(sosId);
+        await this.cleanupSOS(sosId);
       }
 
-      // Leave existing connections if requested (single-room mode)
+      // Leave existing connections if requested (single-room mode) — cleanup only, no leave
       if (leaveExisting && this.activeConnections.size > 0) {
-        console.log(`🔄 Leaving ${this.activeConnections.size} existing connection(s) for single-room mode`);
-        const leavePromises = Array.from(this.activeConnections.keys()).map(id => this.leaveSOS(id));
-        await Promise.all(leavePromises);
+        console.log(`🔄 Cleaning up ${this.activeConnections.size} existing connection(s) for single-room mode (no leave sent)`);
+        const cleanupPromises = Array.from(this.activeConnections.keys()).map(id => this.cleanupSOS(id));
+        await Promise.all(cleanupPromises);
       }
 
-      // Step 1: Call orchestrator to join SOS
+      // Step 1: Ensure valid authentication before joining SOS
+      // ✅ FIXED: Refresh auth session before joining
+      await refreshAdminSession();
+      
+      // Wait a moment for token to update
+      await new Promise(resolve => setTimeout(resolve, 500));
+      
+      // Step 2: Call orchestrator to join SOS
       const joinResponse = await orchestratorAPI.joinSOS({
         sos_id: sosId,
         user_id: this.adminId,
@@ -179,7 +187,11 @@ export class MediaSoupAdminHandler {
       // Store connection
       this.activeConnections.set(sosId, connection);
 
-      // Step 3: Create MediaSoup client and connect to SFU
+      // Step 3: Create MediaSoup client and connect to SFU (single client per sosId — no duplicates)
+      if (this.clients.has(sosId)) {
+        console.warn(`⚠️ Client already exists for SOS ${sosId}, cleaning up first`);
+        await this.cleanupSOS(sosId);
+      }
       const client = new MediaSoupAdminClient({
         signalingEndpoint: signalingUrl,
         roomId: roomId,
@@ -440,14 +452,10 @@ export class MediaSoupAdminHandler {
       this.activeConnections.set(sosId, connection);
     }
 
-    // Play video
+    // Autoplay requirement: muted = true then explicit play()
+    videoElement.muted = true;
     videoElement.play().catch((error) => {
       console.error('❌ Error playing video:', error);
-      // Try with muted (browser autoplay policy)
-      videoElement.muted = true;
-      videoElement.play().catch((mutedError) => {
-        console.error('❌ Error playing muted video:', mutedError);
-      });
     });
 
     console.log('✅ Video element setup complete');
@@ -461,7 +469,7 @@ export class MediaSoupAdminHandler {
     videoElement.id = `video-${sosId}`;
     videoElement.autoplay = true;
     videoElement.playsInline = true;
-    videoElement.muted = false;
+    videoElement.muted = true; // Required for autoplay; user can unmute
     videoElement.style.width = '100%';
     videoElement.style.height = '100%';
     videoElement.style.objectFit = 'cover';
@@ -578,69 +586,113 @@ export class MediaSoupAdminHandler {
   }
 
   /**
-   * Leave specific SOS (or all if no sosId provided)
-   * 
-   * @param sosId - Optional SOS ID to leave. If not provided, leaves all connections
+   * Cleanup SOS connection WITHOUT sending leave to signaling server.
+   * Use for: reconnect, SOS switch, component unmount, effect cleanup.
+   * Does NOT call orchestratorAPI.leaveSOS — room stays open on server.
    */
-  async leaveSOS(sosId?: string): Promise<void> {
+  async cleanupSOS(sosId?: string): Promise<void> {
     try {
-      // If no sosId provided, leave all connections
       if (!sosId) {
-        console.log(`🔌 Leaving all active connections (${this.activeConnections.size} total)`);
-        const leavePromises = Array.from(this.activeConnections.keys()).map(id => this.leaveSOS(id));
-        await Promise.all(leavePromises);
+        const ids = Array.from(this.activeConnections.keys());
+        await Promise.all(ids.map(id => this.cleanupSOS(id)));
         return;
       }
 
       const connection = this.activeConnections.get(sosId);
-      if (!connection) {
-        console.log(`ℹ️ No active connection found for SOS: ${sosId}`);
-        return;
-      }
+      if (!connection) return;
 
-      console.log(`🔌 Leaving SOS: ${sosId}`);
-
-      // Clear reconnect timeout for this SOS
       const timeout = this.reconnectTimeouts.get(sosId);
       if (timeout) {
         clearTimeout(timeout);
         this.reconnectTimeouts.delete(sosId);
       }
 
-      // Disconnect from SFU
       const client = this.clients.get(sosId);
       if (client) {
-        await client.disconnect();
+        await client.disconnect({ sendLeave: false });
         this.clients.delete(sosId);
       }
 
-      // Notify orchestrator that we're leaving
+      if (connection.videoElement) {
+        connection.videoElement.srcObject = null;
+        connection.videoElement.pause();
+      }
+      if (connection.audioElement) {
+        connection.audioElement.srcObject = null;
+        connection.audioElement.pause();
+      }
+
+      this.activeConnections.delete(sosId);
+      this.reconnectAttempts.delete(sosId);
+      console.log(`🧹 Cleaned up SOS: ${sosId} (no leave sent)`);
+    } catch (error) {
+      console.error(`❌ Error cleaning up SOS ${sosId}:`, error);
+    }
+  }
+
+  /**
+   * Explicit leave: send leave to signaling server and notify orchestrator.
+   * Call ONLY on: user clicks "Exit", user navigates away intentionally, admin logs out.
+   * Do NOT call on: unmount, SOS switch, reconnect, state refresh.
+   */
+  async exitSOS(sosId?: string): Promise<void> {
+    try {
+      if (!sosId) {
+        console.log(`🔌 Explicit leave: all connections (${this.activeConnections.size} total)`);
+        const ids = Array.from(this.activeConnections.keys());
+        await Promise.all(ids.map(id => this.exitSOS(id)));
+        return;
+      }
+
+      const connection = this.activeConnections.get(sosId);
+      if (!connection) {
+        console.log(`ℹ️ No active connection for SOS: ${sosId}`);
+        return;
+      }
+
+      console.log(`🔌 Explicit leave SOS: ${sosId}`);
+
+      const timeout = this.reconnectTimeouts.get(sosId);
+      if (timeout) {
+        clearTimeout(timeout);
+        this.reconnectTimeouts.delete(sosId);
+      }
+
+      const client = this.clients.get(sosId);
+      if (client) {
+        await client.disconnect({ sendLeave: true });
+        this.clients.delete(sosId);
+      }
+
       try {
         await orchestratorAPI.leaveSOS(sosId, this.adminId);
       } catch (error) {
         console.warn(`⚠️ Error notifying orchestrator of leave for SOS ${sosId}:`, error);
       }
 
-      // Cleanup video element
       if (connection.videoElement) {
         connection.videoElement.srcObject = null;
         connection.videoElement.pause();
       }
-
-      // Cleanup audio element
       if (connection.audioElement) {
         connection.audioElement.srcObject = null;
         connection.audioElement.pause();
       }
 
-      // Remove from maps
       this.activeConnections.delete(sosId);
       this.reconnectAttempts.delete(sosId);
-
       console.log(`✅ Successfully left SOS: ${sosId}`);
     } catch (error) {
       console.error(`❌ Error leaving SOS ${sosId}:`, error);
     }
+  }
+
+  /**
+   * Public API: explicit leave (same as exitSOS).
+   * Call only when user explicitly exits the stream.
+   */
+  async leaveSOS(sosId?: string): Promise<void> {
+    await this.exitSOS(sosId);
   }
 
   /**

@@ -6,6 +6,9 @@ import "./index.css";
 import { addSecurityHeaders } from "./utils/csp";
 import { supabase } from "./lib/supabase";
 
+// Import diagnostic utilities to expose functions to window
+import "./lib/utils/mediaSoupDiagnostics";
+
 // Expose Supabase client to window for console diagnostic scripts (development only)
 if (typeof window !== 'undefined' && import.meta.env.DEV) {
   (window as any).supabase = supabase;

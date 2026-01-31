@@ -127,6 +127,7 @@ export default function LiveStreamConsumer({
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const maxReconnectAttempts = 3;
   const initializeStreamRef = useRef<(() => Promise<void>) | null>(null);
+  const lastConnectionStateRef = useRef<string>('new');
   
   // 🔥 CRITICAL FIX: Track audio and video playing states separately
   const audioPlayingRef = useRef(false);
@@ -199,6 +200,7 @@ export default function LiveStreamConsumer({
    * 4. Video stream = video track ONLY (no audio mixing)
    */
   const attachVideoTrack = useCallback(async (track: MediaStreamTrack) => {
+    if (isUnmountingRef.current) return;
     const video = videoRef.current; // 🔥 videoRef is passed as prop from parent
     if (!video) {
       console.error('❌ Video element ref is null!');
@@ -353,21 +355,11 @@ export default function LiveStreamConsumer({
     const verifyStream = setTimeout(() => {
       const actualStream = video.srcObject as MediaStream | null;
       const actualTracks = actualStream?.getVideoTracks() || [];
-      console.log('🔍 Video element verification:', {
-        hasSrcObject: !!video.srcObject,
-        streamId: actualStream?.id,
-        trackCount: actualTracks.length,
-        trackId: actualTracks[0]?.id,
-        trackReadyState: actualTracks[0]?.readyState,
-        matchesExpectedTrack: actualTracks[0]?.id === track.id
-      });
-      
       if (!actualStream || actualTracks.length === 0) {
-        console.error('❌ CRITICAL: Video element lost its stream! Reattaching...');
         video.srcObject = stream;
         video.load();
       }
-    }, 500);
+    }, 150);
     
     // Track this attachment
     videoTrackRef.current = track;
@@ -571,30 +563,16 @@ export default function LiveStreamConsumer({
         trackMuted: track.muted
       });
       
-      // 🔥 CRITICAL: If readyState is 0 (HAVE_NOTHING), wait for data to arrive
-      // Don't try to play until we have at least metadata or dimensions
+      // readyState 0: short retries for minimal time to live
       if (currentReadyState === 0 && !hasDimensions) {
-        if (attemptNumber < 30) { // Wait up to 30 attempts (9 seconds)
-          console.log(`⏳ Video readyState is 0 and no dimensions yet, waiting for data... (attempt ${attemptNumber}/30)`);
-          const delay = Math.min(attemptNumber * 300, 1000); // Max 1 second delay
-          playAttemptTimeoutRef.current = setTimeout(() => {
-            attemptPlay(attemptNumber + 1);
-          }, delay);
+        if (attemptNumber < 40) {
+          const delay = Math.min(attemptNumber * 50, 300);
+          playAttemptTimeoutRef.current = setTimeout(() => attemptPlay(attemptNumber + 1), delay);
           return;
-        } else {
-          console.warn('⚠️ Video readyState still 0 after 30 attempts - connection may not be established');
-          // Still try to play - sometimes it works even with readyState 0
         }
       }
-      
-      // 🔥 CRITICAL: For WebRTC streams, we don't need to call load()
-      // The stream will start playing when data arrives
-      // Only call load() if srcObject was just set
       if (attemptNumber === 1 && video.srcObject === stream) {
-        // Small delay to let the stream settle
-        setTimeout(() => {
-          tryPlay();
-        }, 100);
+        setTimeout(() => tryPlay(), 0);
         return;
       }
       
@@ -605,15 +583,9 @@ export default function LiveStreamConsumer({
         // This ensures we have actual video data, not just metadata
         // HAVE_CURRENT_DATA = 2 means we have data for current playback position
         if (currentReadyState < 2 && !hasDimensions) {
-          if (attemptNumber < 20) {
-            console.log(`⏳ Waiting for video data (readyState: ${currentReadyState}, need >= 2)...`);
-            const delay = 300;
-            playAttemptTimeoutRef.current = setTimeout(() => {
-              attemptPlay(attemptNumber + 1);
-            }, delay);
+          if (attemptNumber < 30) {
+            playAttemptTimeoutRef.current = setTimeout(() => attemptPlay(attemptNumber + 1), 50);
             return;
-          } else {
-            console.warn('⚠️ Video readyState still < 2 after 20 attempts, attempting play anyway...');
           }
         }
         
@@ -624,14 +596,11 @@ export default function LiveStreamConsumer({
         
         video.play()
           .then(() => {
-            // 🔥 CRITICAL: Verify data is actually flowing after play succeeds
             setTimeout(() => {
               if (video.readyState === 0 && video.videoWidth === 0) {
                 console.warn('⚠️ Play succeeded but no data flowing - video may stall');
-                // Don't mark as playing if there's no data
-                return;
               }
-            }, 500);
+            }, 200);
             
             console.log('✅ ✅ ✅ VIDEO IS NOW PLAYING! ✅ ✅ ✅');
             console.log('🔥 VIDEO PLAYING', {
@@ -679,13 +648,9 @@ export default function LiveStreamConsumer({
               video.load();
             }
             
-            // Retry with increasing delays (300ms, 600ms, 900ms, etc.)
-            if (attemptNumber < 20) {
-              const delay = attemptNumber * 300;
-              console.log(`⏱️ Retrying in ${delay}ms...`);
-              playAttemptTimeoutRef.current = setTimeout(() => {
-                attemptPlay(attemptNumber + 1);
-              }, delay);
+            if (attemptNumber < 25) {
+              const delay = Math.min(attemptNumber * 80, 400);
+              playAttemptTimeoutRef.current = setTimeout(() => attemptPlay(attemptNumber + 1), delay);
             } else {
               console.error('❌ Failed to play video after 20 attempts');
               console.error('🔍 DIAGNOSTIC SUMMARY:');
@@ -871,16 +836,15 @@ export default function LiveStreamConsumer({
       
       checkForDataRef.current = setInterval(() => {
         if (video.readyState >= 2 || video.videoWidth > 0) {
-          console.log('✅ Data arrived while waiting, attempting to play...');
           if (checkForDataRef.current) {
             clearInterval(checkForDataRef.current);
             checkForDataRef.current = null;
           }
           if (video.paused) {
-            video.play().catch(err => console.warn('⚠️ Play after waiting failed:', err));
+            video.play().catch(() => {});
           }
         }
-      }, 200);
+      }, 80);
       
       // ✅ FIX: Stop checking after 5 seconds using ref
       checkForDataTimeoutRef.current = setTimeout(() => {
@@ -940,13 +904,13 @@ export default function LiveStreamConsumer({
       }
     }, 200);
 
-    // ✅ FIX: Add timeout to force cleanup after 30 seconds max
+    // ✅ FIX: Add timeout to force cleanup after 60 seconds — wait for ICE to finish before giving up
     readyStateCheckTimeoutRef.current = setTimeout(() => {
       if (readyStateCheckRef.current) {
         clearInterval(readyStateCheckRef.current);
         readyStateCheckRef.current = null;
       }
-    }, 30000);
+    }, 60000);
 
     // ✅ FIX: Clean up intervals when component unmounts or track ends using refs
     track.onended = () => {
@@ -980,6 +944,7 @@ export default function LiveStreamConsumer({
    * 3. NO metadata waiting, NO stats polling
    */
   const attachAudioTrack = useCallback((track: MediaStreamTrack) => {
+    if (isUnmountingRef.current) return;
     const audio = audioRef.current;
     if (!audio) return;
 
@@ -1071,6 +1036,7 @@ export default function LiveStreamConsumer({
 
     // Wait 2 seconds before retrying
     reconnectTimeoutRef.current = setTimeout(async () => {
+      if (isUnmountingRef.current) return;
       try {
         // Clean up current connection
         if (consumerServiceRef.current) {
@@ -1101,12 +1067,11 @@ export default function LiveStreamConsumer({
             initializeStreamRef.current!().catch(err => {
               console.error('❌ Reconnection initialization failed:', err);
               setReconnecting(false);
-              // Will retry again if attempts remain
               if (currentAttempts + 1 < maxReconnectAttempts) {
                 handleTransportFailure();
               }
             });
-          }, 100);
+          }, 0);
         } else {
           console.error('❌ Cannot reconnect - initializeStream not available');
           setReconnecting(false);
@@ -1115,7 +1080,7 @@ export default function LiveStreamConsumer({
         console.error('❌ Reconnection failed:', error);
         setReconnecting(false);
       }
-    }, 2000);
+    }, 1000); // Fast retry for reconnection
   }, [reconnectAttempts, maxReconnectAttempts, reconnecting, sosId]);
 
   /**
@@ -1144,9 +1109,7 @@ export default function LiveStreamConsumer({
       console.log('🔄 Performing HARD TEARDOWN before switching...');
       
       await hardTeardown();
-      
-      // Wait a moment for teardown to complete
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise(resolve => setTimeout(resolve, 30)); // Minimal gap before re-init
     }
     
     // 🔥 CRITICAL: Prevent duplicate initialization
@@ -1168,6 +1131,20 @@ export default function LiveStreamConsumer({
     console.log('🆕 ========== JOINING SOS ROOM ==========');
     console.log('🆕 SOS ID:', sosId);
     console.log('🆕 Previous room:', connectedRoomIdRef.current || 'none');
+
+    // Checklist 1.1: Verify WebRTC support before proceeding
+    if (typeof navigator !== 'undefined') {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setError('WebRTC not supported: getUserMedia unavailable');
+        setStatus('error');
+        return;
+      }
+      if (typeof RTCPeerConnection === 'undefined') {
+        setError('WebRTC not supported: RTCPeerConnection unavailable');
+        setStatus('error');
+        return;
+      }
+    }
     
     isInitializingRef.current = true;
 
@@ -1176,19 +1153,60 @@ export default function LiveStreamConsumer({
       setError(null);
       setConnectionInfo('📡 Connecting to SFU...');
 
-      // Get Supabase session
-      const { data: { session } } = await supabase.auth.getSession();
-      const token = session?.access_token || 'service-role-admin';
-      const userId = session?.user?.id || generateAdminUUID();
+      // ✅ FIXED: Check authentication state before joining
+      setConnectionInfo('Verifying authentication...');
+      const { checkAuth } = await import('@/lib/utils/authUtils');
+      
+      const authState = await checkAuth();
+      if (!authState) {
+        console.error('❌ No active session - admin needs to login');
+        setError('Authentication failed - please log in again');
+        setStatus('error');
+        // Show error message to user
+        if (typeof window !== 'undefined') {
+          alert('Your session has expired. Please login again.');
+          window.location.href = '/admin/login';
+        }
+        return;
+      }
+      
+      console.log('✅ Active session verified:', {
+        user: authState.userId,
+        expiresAt: authState.session.expires_at ? new Date(authState.session.expires_at * 1000).toISOString() : 'unknown'
+      });
+      
+      const token = authState.token;
+      const userId = authState.userId;
 
       // Join orchestrator (for tracking)
       setConnectionInfo('Joining orchestrator session...');
-      const orchestratorResponse = await orchestratorAPI.joinSOS({
-        sos_id: sosId,
-        user_id: userId,
-        role: 'admin',
-        is_producer: false
-      });
+      let orchestratorResponse;
+      try {
+        orchestratorResponse = await orchestratorAPI.joinSOS({
+          sos_id: sosId,
+          user_id: userId,
+          role: 'admin',
+          is_producer: false
+        });
+      } catch (joinError: any) {
+        // ✅ FIXED: Handle 401 errors gracefully
+        if (joinError.message?.includes('401') || 
+            joinError.message?.includes('JWT') || 
+            joinError.message?.includes('Authentication') ||
+            joinError.message?.includes('token')) {
+          console.error('❌ Authentication failed - redirecting to login');
+          setError('Your session has expired. Please login again.');
+          setStatus('error');
+          // Show error message to user
+          if (typeof window !== 'undefined') {
+            alert('Your session has expired. Please login again.');
+            window.location.href = '/admin/login';
+          }
+          return;
+        }
+        // Re-throw other errors
+        throw joinError;
+      }
 
       if (!orchestratorResponse?.success) {
         throw new Error(orchestratorResponse?.error || 'Failed to join orchestrator');
@@ -1255,64 +1273,60 @@ export default function LiveStreamConsumer({
 
       const consumerService = new MediasoupConsumerService(config);
       consumerServiceRef.current = consumerService;
+      lastConnectionStateRef.current = 'new';
 
       // 🔥 NEW: Monitor transport state changes
       consumerService.onTransportState((state: TransportState) => {
-        const oldState = transportState;
+        if (isUnmountingRef.current) return;
+        const prevState = lastConnectionStateRef.current;
+        lastConnectionStateRef.current = state.connectionState;
         setTransportState(state);
-        
-        // 🔥 NEW: Handle connection failures with automatic reconnection
-        if (state.connectionState === 'failed' && oldState.connectionState !== 'failed') {
+
+        if (state.connectionState === 'failed' && prevState !== 'failed') {
           console.error('❌ Transport connection failed - attempting reconnection...');
           handleTransportFailure();
         }
-        
-        // 🔥 NEW: Update error message based on specific failure state
+
         if (state.connectionState === 'failed') {
           let errorMsg = '';
           if (state.iceState === 'failed') {
             errorMsg = 'Network connection failed - check firewall/NAT configuration';
           } else if (state.dtlsState === 'failed') {
             errorMsg = 'Secure connection failed - check server IP configuration (should not use 0.0.0.0)';
-          } else if (state.connectionState === 'failed' && state.iceState === 'connected') {
+          } else if (state.iceState === 'connected') {
             errorMsg = 'DTLS handshake failed - server configuration issue';
           } else {
             errorMsg = 'Connection failed - check network and server configuration';
           }
           setError(errorMsg);
         } else if (state.connectionState === 'connected') {
-          // Clear error when connected
-          if (error && error.includes('failed')) {
-            setError(null);
-          }
+          setError(null);
         }
       });
 
       // Set stream callback (for audio and general tracking)
       consumerService.onStream((stream: MediaStream, kind: string) => {
+        if (isUnmountingRef.current) return;
         const track = stream.getTracks()[0];
         if (!track) {
           console.warn(`⚠️ No track in stream for kind: ${kind}`);
-                  return;
-                }
-                
+          return;
+        }
         console.log(`📥 [STREAM CALLBACK] Received ${kind} track, readyState: ${track.readyState}`);
-        
         if (kind === 'video') {
           videoTrackRef.current = track;
           setHasVideo(true);
           setStatus('streaming');
-          // ✅ Video attachment is handled by onConsumer callback (THE FIX)
         } else if (kind === 'audio') {
           audioTrackRef.current = track;
           setHasAudio(true);
           setStatus('streaming');
-          // ✅ Audio attachment is handled by onConsumer callback (separate element)
         }
       });
 
       // ✅ THE FIX: Set consumer callback for video attachment
       consumerService.onConsumer(async (consumer: any) => {
+        if (isUnmountingRef.current) return;
         console.log(`📥 [CONSUMER CALLBACK] Consumer created:`, {
           id: consumer.id,
           kind: consumer.kind,
@@ -1347,10 +1361,7 @@ export default function LiveStreamConsumer({
                 console.log('ℹ️ Direct consumer.requestKeyFrame() not available (using server method only)');
               }
               
-              // 🔥 CRITICAL: Give keyframe time to arrive before attaching track
-              // Keyframes typically arrive within 100-500ms, but we'll wait a bit
-              await new Promise(resolve => setTimeout(resolve, 200));
-              console.log('⏳ Waited 200ms for keyframe to arrive...');
+              await new Promise(resolve => setTimeout(resolve, 0)); // No wait — attach immediately
             } catch (error) {
               console.warn('⚠️ Failed to request keyframe (may not be supported by server):', error);
               console.warn('⚠️ SERVER MUST IMPLEMENT: Handle "requestKeyFrame" message and call producer.requestKeyFrame()');
@@ -1399,15 +1410,15 @@ export default function LiveStreamConsumer({
                 }
                 console.error('❌ [CONSUMER CALLBACK] Video consumer track ended before becoming live');
               }
-            }, 200); // ✅ PERFORMANCE FIX: Increased from 100ms to 200ms to reduce CPU usage
+            }, 80); // Fast poll for <5s to live
             
-            // ✅ FIX: Stop checking after 10 seconds with cleanup using ref
+            // ✅ FIX: Stop checking after 60 seconds — give ICE/time to settle before giving up
             setTimeout(() => {
               if (checkLiveRef.current) {
                 clearInterval(checkLiveRef.current);
                 checkLiveRef.current = null;
               }
-            }, 10000);
+            }, 60000);
           }
         } else if (consumer.kind === 'audio') {
           // ✅ Attach audio to separate audio element
@@ -1418,13 +1429,9 @@ export default function LiveStreamConsumer({
         }
       });
 
-      // Connect to signaling server
+      // Connect to signaling server (no delay — join immediately for <5s connection)
       setConnectionInfo('Connecting to signaling server...');
       await consumerService.connect();
-      
-      // 🔥 FIX: Add delay to ensure connection is stable
-      await new Promise(resolve => setTimeout(resolve, 200));
-      
       setWsConnected(true);
 
       // Join MediaSoup room (this handles device loading and transport creation internally)
@@ -1733,6 +1740,8 @@ export default function LiveStreamConsumer({
   }, [attachVideoTrack]);
 
   // 🔥 ABSOLUTE GOLDEN RULE: DESTROY effect (MANUAL ONLY - not automatic)
+  // This component uses MediasoupConsumerService (consumer path). Teardown closes socket only —
+  // NO 'leave' is sent to signaling; phantom leave is avoided. Leave is only for explicit user exit.
   useEffect(() => {
     return () => {
       // 🔥 CRITICAL: Only cleanup on REAL unmount, not StrictMode fake unmount
@@ -1755,7 +1764,7 @@ export default function LiveStreamConsumer({
       console.log('🧹 Final teardown on real unmount (stream not active)');
       isUnmountingRef.current = true;
       
-      // Force teardown only if stream is not active
+      // Force teardown only if stream is not active. Closes socket only — no leave sent.
       isWebRTCActiveRef.current = false;
       isStreamingRef.current = false; // Force allow teardown
       hardTeardown();
@@ -1842,7 +1851,7 @@ export default function LiveStreamConsumer({
                 isStreamingRef.current = false;
                 isWebRTCActiveRef.current = false;
                 hardTeardown(); 
-                setTimeout(() => initializeStream(), 500); 
+                setTimeout(() => initializeStream(), 100); 
               }} className="ml-4">
                 Retry
               </Button>
