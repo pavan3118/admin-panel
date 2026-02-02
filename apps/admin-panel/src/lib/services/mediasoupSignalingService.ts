@@ -1,7 +1,7 @@
 /**
- * Mediasoup Signaling Service
- * 
- * Handles WebSocket communication with the mediasoup SFU server for signaling.
+ * LEGACY WEBRTC / MEDIASOUP SFU — DISABLED (Replaced by ZEGOCLOUD)
+ * Mediasoup Signaling Service — not used by admin panel; admin uses ZEGOCLOUD only.
+ * Original: WebSocket communication with mediasoup SFU server for signaling.
  * This service manages:
  * - WebSocket connection lifecycle
  * - Sending/receiving signaling messages

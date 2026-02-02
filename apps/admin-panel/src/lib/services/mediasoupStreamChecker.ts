@@ -1,7 +1,7 @@
 /**
- * MediaSoup Stream Checker
- * 
- * Utility to check if mediasoup streaming is active for SOS events
+ * Streaming status checker for SOS events.
+ * LEGACY: Previously used mediasoup handler; now uses orchestrator/session only.
+ * ZEGOCLOUD rooms use RoomID = sos_<SOS_ID>; session existence can still be checked here.
  */
 
 import { orchestratorAPI } from './orchestratorAPI';

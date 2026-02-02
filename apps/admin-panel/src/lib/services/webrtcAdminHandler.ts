@@ -1,7 +1,7 @@
 /**
- * WebRTC Admin Handler
- * Handles P2P WebRTC connections for receiving live video/audio streams from users
- * Uses Supabase Realtime for signaling via webrtc_signaling table
+ * LEGACY WEBRTC / MEDIASOUP SFU — DISABLED (Replaced by ZEGOCLOUD)
+ * WebRTC Admin Handler (P2P) — no longer used. Admin uses ZEGOCLOUD UI Kit only.
+ * Original: P2P WebRTC for receiving live streams; Supabase webrtc_signaling.
  */
 
 import { supabase } from '@/lib/supabase';
@@ -28,9 +28,11 @@ export class WebRTCAdminHandler {
 
   /**
    * Initialize WebRTC handler and start listening for offers
+   * LEGACY: Disabled — no WebRTC engine; admin uses ZEGOCLOUD only.
    */
   async initialize(): Promise<void> {
-    console.log('🔧 Initializing WebRTC Admin Handler...');
+    console.log('ℹ️ Legacy WebRTC Admin Handler disabled (ZEGOCLOUD viewer-only).');
+    return;
 
     // Listen for SDP offers from users
     this.offerChannel = supabase

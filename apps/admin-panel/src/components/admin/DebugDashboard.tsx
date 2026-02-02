@@ -126,7 +126,7 @@ export default function DebugDashboard() {
       description: 'View live video streams from SOS events',
       icon: <Monitor className="w-5 h-5" />,
       status: 'available',
-      component: 'WebRTCPlayerDashboard',
+      component: 'ZegoPlayerDashboard',
     },
     {
       name: 'SOS History',
@@ -221,7 +221,7 @@ export default function DebugDashboard() {
       icon: <Monitor className="w-4 h-4" />,
       category: 'Communication',
       status: 'available',
-      component: 'WebRTCPlayerDashboard',
+      component: 'ZegoPlayerDashboard',
     },
     {
       name: 'MediaSoup Diagnostics',

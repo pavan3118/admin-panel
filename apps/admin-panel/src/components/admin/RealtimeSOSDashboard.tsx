@@ -433,7 +433,7 @@ export default function RealtimeSOSDashboard({
         if (onViewStream) {
           onViewStream(event);
         } else {
-          alert('Stream is available. Please use the WebRTC Player tab to view it.');
+          alert('Stream is available. Please use the Live Stream tab to view it.');
         }
       } else {
         alert('No active stream available for this SOS event. The user may not have started streaming yet.');

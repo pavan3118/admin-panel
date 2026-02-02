@@ -1,5 +1,11 @@
 import { supabase } from '../supabase';
 
+declare global {
+  interface Window {
+    __loggedMissingUsers?: Set<string>;
+  }
+}
+
 // Comprehensive SOS Data Service for Admin Panel
 export class SOSDataService {
   private static instance: SOSDataService | null = null;

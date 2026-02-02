@@ -16,10 +16,10 @@ const RealtimeSOSDashboard = lazy(() =>
     return { default: () => <div className="p-4 text-red-500">Failed to load Realtime SOS Dashboard</div> };
   })
 );
-const WebRTCPlayerDashboard = lazy(() => 
-  import('@/components/admin/WebRTCPlayerDashboard').catch((error) => {
-    console.error('Failed to load WebRTCPlayerDashboard:', error);
-    return { default: () => <div className="p-4 text-red-500">Failed to load WebRTC Player Dashboard</div> };
+const ZegoPlayer = lazy(() => 
+  import('@/components/admin/ZegoPlayerDashboard').catch((error) => {
+    console.error('Failed to load Live Stream:', error);
+    return { default: () => <div className="p-4 text-red-500">Failed to load Live Stream</div> };
   })
 );
 const SOSHistoryDashboard = lazy(() => 
@@ -59,7 +59,7 @@ import {
   getResponderById,
   type ResponderWithLocation 
 } from '@/lib/services/responderDataService';
-// Removed: webrtcAdminHandler - Now using MediaSoup architecture instead
+// LEGACY WEBRTC / MEDIASOUP SFU — DISABLED. Live viewing uses ZEGOCLOUD UI Kit only (ZegoPlayerDashboard + LiveSosView).
 import { SOSEvent, Responder, Hospital, MapMarker, EmergencyType, SOSStatus } from '@/types/sos';
 import { MapFilters } from '@/types/map';
 import { formatRelativeTime, getEmergencyTypeColor, getStatusColor } from '@/lib/utils';
@@ -1046,6 +1046,10 @@ const AdminDashboard: React.FC = () => {
     );
   };
 
+  // Fallback position for (0,0) / invalid coordinates — show marker with "Location unknown" (India default)
+  const FALLBACK_LAT = 22.308;
+  const FALLBACK_LNG = 73.18;
+
   const markers = useMemo(() => {
     try {
       const newMarkers: MapMarker[] = [];
@@ -1056,7 +1060,7 @@ const AdminDashboard: React.FC = () => {
         return [];
       }
 
-      // Add ONLY ACTIVE SOS event markers
+      // Add ONLY ACTIVE SOS event markers (include (0,0) with fallback position + "Location unknown")
       let invalidSOSCount = 0;
       const invalidSOSIds: string[] = [];
       
@@ -1067,13 +1071,15 @@ const AdminDashboard: React.FC = () => {
           return;
         }
         
-        // Validate coordinates before adding marker
-        if (!validateCoordinates(event.latitude, event.longitude)) {
+        const hasValidCoords = validateCoordinates(event.latitude, event.longitude);
+        const useFallback = !hasValidCoords;
+        if (useFallback) {
           invalidSOSCount++;
           invalidSOSIds.push(event.id);
-          return;
         }
         
+        const lat = hasValidCoords ? event.latitude : FALLBACK_LAT;
+        const lng = hasValidCoords ? event.longitude : FALLBACK_LNG;
         const userName = event.user?.name || event.user?.full_name || event.user?.displayName || 'Unknown User';
         
         // Get severity-based marker color
@@ -1081,19 +1087,22 @@ const AdminDashboard: React.FC = () => {
         const markerColor = getMarkerColor(severity, event.status);
         const isBlinking = shouldBlink(severity);
         
-        // Get address from reverse geocoding (async, will be added to popup later)
-        let addressText = event.address || `${event.latitude.toFixed(6)}, ${event.longitude.toFixed(6)}`;
+        // Get address — show "Location unknown (GPS pending)" for (0,0)
+        const addressText = useFallback
+          ? 'Location unknown (GPS pending)'
+          : (event.address || `${event.latitude.toFixed(6)}, ${event.longitude.toFixed(6)}`);
         
         newMarkers.push({
           id: `sos-${event.id}`,
           type: 'sos',
-          latitude: event.latitude,
-          longitude: event.longitude,
+          latitude: lat,
+          longitude: lng,
           data: event,
           popup: {
             title: `🚨 SOS Event - ${event.emergency_type.toUpperCase()}`,
             content: `
               <div class="space-y-2">
+                ${useFallback ? '<p style="color: #f59e0b;"><strong>⚠️ Location unknown</strong> (GPS pending or not sent). Marker at default position.</p>' : ''}
                 <p><strong>Status:</strong> <span class="${getStatusColor(event.status)}">${event.status}</span></p>
                 <p><strong>Severity:</strong> <span style="color: ${markerColor}; font-weight: bold;">${severity.toUpperCase()}</span></p>
                 <p><strong>Priority:</strong> ${event.priority}</p>
@@ -1115,9 +1124,9 @@ const AdminDashboard: React.FC = () => {
               {
                 label: 'Find Nearest Responder',
                 action: async () => {
-                  // Trigger intelligent responder selection
+                  // Trigger intelligent responder selection (use marker position; may be fallback if coords invalid)
                   const nearest = await findNearestResponder(
-                    { lat: event.latitude, lng: event.longitude },
+                    { lat, lng },
                     responders,
                     {}
                   );
@@ -1141,9 +1150,9 @@ const AdminDashboard: React.FC = () => {
         });
       });
 
-      // Log summary of invalid SOS events (if any)
+      // Log summary of SOS events with invalid coords (shown with fallback position)
       if (invalidSOSCount > 0) {
-        console.warn(`⚠️ ${invalidSOSCount} SOS event(s) filtered out due to invalid coordinates (0, 0). IDs: ${invalidSOSIds.slice(0, 5).join(', ')}${invalidSOSIds.length > 5 ? '...' : ''}`);
+        console.warn(`⚠️ ${invalidSOSCount} SOS event(s) have invalid coordinates (0,0); shown with fallback position and "Location unknown". IDs: ${invalidSOSIds.slice(0, 5).join(', ')}${invalidSOSIds.length > 5 ? '...' : ''}`);
       }
 
       // Add responder markers (only those with valid locations)
@@ -1159,37 +1168,34 @@ const AdminDashboard: React.FC = () => {
             return;
           }
           
-          // Check for valid coordinates
           const hasValidCoords = validateCoordinates(
             responder.latitude || 0, 
             responder.longitude || 0
           );
-          
           if (!hasValidCoords) {
-            console.warn(`⚠️ Responder ${responder.id} (${responder.organization_name || 'Unknown'}) has invalid coordinates:`, {
+            console.warn(`⚠️ Responder ${responder.id} (${responder.organization_name || 'Unknown'}) has invalid coordinates; showing with fallback position.`, {
               latitude: responder.latitude,
               longitude: responder.longitude,
-              hasLat: !!responder.latitude,
-              hasLng: !!responder.longitude,
             });
             invalidCount++;
-            return;
           }
           
-          // Use utility functions for vehicle icon and marker color
+          const respLat = hasValidCoords ? (responder.latitude ?? 0) : FALLBACK_LAT;
+          const respLng = hasValidCoords ? (responder.longitude ?? 0) : FALLBACK_LNG;
           const vehicleIcon = getVehicleIcon(responder.vehicle_type);
           const responderColor = getResponderMarkerColor(responder.is_available, responder.is_on_duty);
           
           newMarkers.push({
             id: `responder-${responder.id}`,
             type: 'responder',
-            latitude: responder.latitude,
-            longitude: responder.longitude,
+            latitude: respLat,
+            longitude: respLng,
             data: responder,
             popup: {
-              title: `${vehicleIcon} ${responder.organization_name || responder.organization || 'Responder'}`,
+              title: `${vehicleIcon} ${responder.organization_name || responder.organization || 'Responder'}${!hasValidCoords ? ' (location unknown)' : ''}`,
               content: `
                 <div style="font-size: 12px; line-height: 1.6;">
+                  ${!hasValidCoords ? '<p style="color: #f59e0b;"><strong>⚠️ Location unknown</strong> (GPS pending or not sent). Marker at default position.</p>' : ''}
                   ${responder.badge_number ? `<strong>Badge:</strong> ${responder.badge_number}<br/>` : ''}
                   ${responder.vehicle_type ? `<strong>Vehicle:</strong> ${responder.vehicle_type}<br/>` : ''}
                   ${responder.rating ? `<strong>Rating:</strong> ${responder.rating.toFixed(1)} ⭐<br/>` : ''}
@@ -1213,10 +1219,10 @@ const AdminDashboard: React.FC = () => {
         });
         
         const addedCount = newMarkers.filter(m => m.type === 'responder').length;
-        console.log(`📍 Responder markers processed: ${addedCount} added (${validCount} valid, ${invalidCount} invalid)`);
+        console.log(`📍 Responder markers processed: ${addedCount} added (${validCount} valid coords, ${invalidCount} with fallback position)`);
         
         if (responders.length > 0 && addedCount === 0) {
-          console.warn('⚠️ All responders were filtered out due to invalid coordinates or missing data');
+          console.warn('⚠️ No responder markers added (check data)');
         }
       } else {
         const reason = !mapFilters.showResponders 
@@ -3111,25 +3117,19 @@ const AdminDashboard: React.FC = () => {
     }
   };
 
-  // SOS Event Action Handlers
+  // SOS Event Action Handlers — ZEGOCLOUD viewer-only (no WebRTC/mediasoup)
   const handleViewStream = async (event: SOSEvent) => {
     try {
-      console.log('📹 Starting live stream for event:', event.id);
+      console.log('📹 Opening Live Stream for SOS:', event.id);
       setSelectedEventForStream(event);
       setIsStreaming(true);
-      
-      // Generate WebRTC stream configuration
-      const streamId = `sos-${event.id}-${Date.now()}`;
-      const fallbackUrl = `webrtc://stream/${streamId}`;
-      setStreamUrl(fallbackUrl);
-      
-      // Switch to WebRTC Player tab
-      setActiveTab('webrtc-player');
-      
+      // ZEGOCLOUD room = sos_<SOS_ID>; no WebRTC stream URL
+      setStreamUrl(null);
+      setActiveTab('zego-player');
     } catch (error) {
-      console.error('❌ Error starting stream:', error);
+      console.error('❌ Error opening live stream:', error);
       setIsStreaming(false);
-      alert('Failed to start live stream. Please try again.');
+      alert('Failed to open live stream. Please try again.');
     }
   };
 
@@ -3415,7 +3415,7 @@ const AdminDashboard: React.FC = () => {
                       const isCorsError = errorMsg.includes('CORS') || errorMsg.includes('Access-Control-Allow-Origin');
                       
                       if (isCorsError) {
-                        alert(`🚨 CORS Error Detected!\n\nError: ${errorMsg}\nLatency: ${testResult.latency}ms\nEndpoint: ${endpointInfo}\n\n🔧 AUTOMATIC FALLBACK APPLIED:\nThe system tried both direct connection and CORS proxy.\n\n📋 PERMANENT SOLUTION:\n1. Update the orchestrator-new function with CORS headers\n2. Redeploy the function to Supabase\n3. Test again\n\n📖 See CORS_FIX_GUIDE.md for detailed instructions.\n\nConnectivity Test: ${connectivityTest.success ? 'PASSED' : 'FAILED'}`);
+                        alert(`🚨 CORS Error Detected!\n\nError: ${errorMsg}\nLatency: ${testResult.latency}ms\nEndpoint: ${endpointInfo}\n\n🔧 AUTOMATIC FALLBACK APPLIED:\nThe system tried both direct connection and CORS proxy.\n\n📋 PERMANENT SOLUTION:\n1. Update the smart-function with CORS headers\n2. Redeploy the function to Supabase\n3. Test again\n\n📖 See CORS_FIX_GUIDE.md for detailed instructions.\n\nConnectivity Test: ${connectivityTest.success ? 'PASSED' : 'FAILED'}`);
                       } else {
                         alert(`❌ Orchestrator connection failed!\n\nError: ${errorMsg}\nLatency: ${testResult.latency}ms\nEndpoint: ${endpointInfo}\n\n🔧 The system tried both direct connection and CORS proxy.\n\nConnectivity Test: ${connectivityTest.success ? 'PASSED' : 'FAILED'}\nCheck browser console for detailed logs.`);
                       }
@@ -3643,19 +3643,19 @@ const AdminDashboard: React.FC = () => {
                   Real-time SOS
                 </Button>
 
-                {/* WebRTC Player Button */}
+                {/* Live Stream Button */}
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => setActiveTab('webrtc-player')}
+                  onClick={() => setActiveTab('zego-player')}
                   className={`w-full text-sm py-2 transition-all duration-200 ${
-                    activeTab === 'webrtc-player' 
+                    activeTab === 'zego-player' 
                       ? 'bg-blue-500/20 text-blue-300 border-blue-400 shadow-[0_0_8px_#3b82f6]' 
                       : 'bg-gray-500/20 text-gray-300 border-gray-400 hover:bg-blue-500/20 hover:text-blue-300 hover:border-blue-400'
                   }`}
                 >
                   <Monitor className="w-4 h-4 mr-2 text-blue-400" />
-                  Live Stream (WebRTC)
+                  Live Stream
                 </Button>
 
                 {/* SOS History Button */}
@@ -3924,18 +3924,18 @@ const AdminDashboard: React.FC = () => {
                 </div>
               )}
 
-            {activeTab === 'webrtc-player' && (
+            {activeTab === 'zego-player' && (
                 <div className="h-full overflow-hidden">
-                  <SectionErrorBoundary section="WebRTC Player Dashboard">
+                  <SectionErrorBoundary section="Live Stream">
                     <Suspense fallback={
                       <div className="flex items-center justify-center h-full">
                         <div className="flex items-center gap-2 text-white">
                           <RefreshCw className="w-6 h-6 animate-spin" />
-                          <span>Loading WebRTC Player Dashboard...</span>
+                          <span>Loading Live Stream...</span>
                         </div>
                       </div>
                     }>
-                      <WebRTCPlayerDashboard 
+                      <ZegoPlayer 
                         streamUrl={streamUrl}
                         isStreaming={isStreaming}
                         selectedEvent={selectedEventForStream}
@@ -4385,7 +4385,7 @@ const AdminDashboard: React.FC = () => {
                     }`}></div>
                     <div>
                       <h3 className="text-white font-medium">Orchestrator (Unified)</h3>
-                      <p className="text-sm text-gray-400">orchestrator-new Function</p>
+                      <p className="text-sm text-gray-400">smart-function</p>
                       {connectionStatus.orchestrator === 'connected' && (
                         <p className="text-xs text-green-400 mt-1">✓ CORS proxy fallback active</p>
                       )}

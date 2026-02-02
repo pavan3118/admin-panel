@@ -1,10 +1,8 @@
 /**
- * MediaSoup Admin Client - View-Only
- * 
- * Admin panel MediaSoup client for consuming live SOS streams.
- * Connects to SFU via WebSocket signaling endpoint from orchestrator-new.
- * Admin is view-only and NEVER produces media.
- * 
+ * LEGACY WEBRTC / MEDIASOUP SFU — DISABLED (Replaced by ZEGOCLOUD)
+ * This file is kept for type exports (MediaTrack, MediaSoupAdminClientOptions). All active logic disabled.
+ *
+ * Original: MediaSoup Admin Client - View-Only, orchestrator-new, view-only, never produces media.
  * Updated to match mediasoup signaling protocol specification:
  * - Uses type/data/requestId message format
  * - Implements request/response tracking
@@ -48,8 +46,8 @@ interface PendingRequest {
 }
 
 /** Use direct connection (faster on mobile/unrestricted networks). Set true only when UDP is blocked (e.g. corporate/ISP). */
-const FORCE_TURN_RELAY = false;
-const ENABLE_AUTO_SWITCH = true;
+const FORCE_TURN_RELAY = true; // 🔥 Force relay on admin panel — fix ICE host failure on GCP (admin only)
+const ENABLE_AUTO_SWITCH = false;
 
 export class MediaSoupAdminClient {
   private device: Device | null = null;
@@ -344,6 +342,10 @@ export class MediaSoupAdminClient {
    * Connect to SFU signaling server via WebSocket
    */
   async connect(): Promise<void> {
+    // LEGACY WEBRTC / MEDIASOUP SFU — DISABLED (Replaced by ZEGOCLOUD). No active engine.
+    this.options.onError?.(new Error('Legacy WebRTC/mediasoup disabled. Admin uses ZEGOCLOUD for live viewing.'));
+    return;
+
     try {
       this.log(`🔗 Connecting to SFU signaling: ${this.options.signalingEndpoint}`);
 

@@ -215,10 +215,10 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
         const defaultConfig: APIConfig = {
           id: 'default',
           name: 'Default Orchestrator',
-          url: 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/orchestrator-new',
+          url: 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/smart-function',
           apiKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9ka3ZjYm5zaW1raHBta2xsbmdvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTIyNTI2MzIsImV4cCI6MjA2NzgyODYzMn0.xHYXF_zuh_YpASkEfd55AtV_hjoEnh0j8RRiNaVL29k',
           isActive: true,
-          description: 'Default orchestrator-new Edge Function',
+          description: 'Default smart-function Edge Function',
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         };
@@ -267,7 +267,7 @@ export default function APISettingsDashboard({ onConfigChange }: APISettingsDash
     setEditingConfig(null);
     setFormData({
       name: '',
-      url: 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/orchestrator-new',
+      url: 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/smart-function',
       apiKey: '',
       description: '',
       isActive: false,

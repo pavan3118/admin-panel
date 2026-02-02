@@ -18,7 +18,7 @@ export default defineConfig(({ mode }) => ({
           'ui-vendor': ['@tanstack/react-query'],
           'map-vendor': ['leaflet'],
           'dashboard-realtime': ['./src/components/admin/RealtimeSOSDashboard'],
-          'dashboard-webrtc': ['./src/components/admin/WebRTCPlayerDashboard'],
+          'dashboard-zego': ['./src/components/admin/ZegoPlayerDashboard'],
           'dashboard-sos-history': ['./src/components/admin/SOSHistoryDashboard'],
           'dashboard-sos-report': ['./src/components/admin/SOSReportDashboard'],
           'dashboard-emergency-mission': ['./src/components/admin/EmergencyMissionDashboard'],

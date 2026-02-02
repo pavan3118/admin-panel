@@ -1,6 +1,7 @@
 /**
- * MediaSoup Diagnostics Component
- * Production-ready troubleshooting and diagnostic tool for MediaSoup stream connectivity
+ * LEGACY WEBRTC / MEDIASOUP SFU — DISABLED (Replaced by ZEGOCLOUD)
+ * MediaSoup Diagnostics — not used in main dashboard; Live viewing uses ZEGOCLOUD only.
+ * Original: Troubleshooting and diagnostic tool for MediaSoup stream connectivity.
  */
 
 import React, { useState, useEffect } from 'react';

@@ -1,15 +1,9 @@
 /**
- * MediaSoup Admin Handler
- * 
- * High-level handler for admin panel to consume SOS streams via MediaSoup SFU.
- * Integrates with orchestrator-new Edge Function and SFU database schema.
- * 
- * Flow:
- * 1. Query sos_sessions table for active SOS
- * 2. Call orchestrator-new /sos/join endpoint
- * 3. Connect to SFU via WebSocket signaling_endpoint
- * 4. Initialize MediaSoup device and receive transport
- * 5. Consume video/audio streams
+ * LEGACY WEBRTC / MEDIASOUP SFU — DISABLED (Replaced by ZEGOCLOUD)
+ * getMediaSoupAdminHandler() returns a stub so callers (e.g. mediasoupStreamChecker) do not throw.
+ * All active MediaSoup/WebRTC logic is disabled; admin uses ZEGOCLOUD UI Kit only.
+ *
+ * Original: MediaSoup Admin Handler, orchestrator-new, consume SOS streams via SFU.
  */
 
 import { MediaSoupAdminClient, MediaTrack } from './mediasoupAdminClient';
@@ -976,10 +970,22 @@ export class MediaSoupAdminHandler {
   }
 }
 
-// Export singleton instance (initialized on first use)
+// LEGACY: Stub handler so callers (e.g. mediasoupStreamChecker) do not throw. No active WebRTC.
+const STUB_HANDLER = {
+  initialize: async () => {},
+  joinSOS: async () => {},
+  leaveSOS: async () => {},
+  destroy: () => {},
+  getConnection: () => null,
+  getConnectionState: () => 'disconnected',
+  getAllConnections: () => new Map(),
+} as unknown as MediaSoupAdminHandler;
+
 let mediasoupAdminHandlerInstance: MediaSoupAdminHandler | null = null;
 
 export function getMediaSoupAdminHandler(adminId?: string): MediaSoupAdminHandler {
+  // LEGACY WEBRTC / MEDIASOUP SFU — DISABLED. Return stub so callers do not throw.
+  return STUB_HANDLER;
   if (!mediasoupAdminHandlerInstance) {
     if (!adminId) {
       throw new Error('Admin ID required to initialize MediaSoup Admin Handler');

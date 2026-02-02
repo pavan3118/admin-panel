@@ -2,8 +2,8 @@
  * Unified Orchestrator Service
  * Connects to the world's most powerful SOS orchestrator
  * 
- * Function: orchestrator-new
- * Endpoint: https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/orchestrator-new
+ * Function: smart-function
+ * Endpoint: https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/smart-function
  */
 
 export interface OrchestratorResponse {
@@ -81,7 +81,7 @@ export interface EndEmergencyResponse {
 
 class OrchestratorService {
   // Primary endpoint
-  private readonly ORCHESTRATOR_ENDPOINT = 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/orchestrator-new';
+  private readonly ORCHESTRATOR_ENDPOINT = 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/smart-function';
   
   // Use anon key from environment variable with fallback (anon keys are safe to expose in client)
   private readonly AUTH_TOKEN = typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY 
@@ -332,7 +332,7 @@ class OrchestratorService {
    * Get orchestrator function name
    */
   getFunctionName(): string {
-    return 'orchestrator-new';
+    return 'smart-function';
   }
 
   /**

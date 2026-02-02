@@ -1,8 +1,7 @@
 /**
- * Handler that can force TURN relay or allow all (for diagnosis/auto-switch).
- *
- * - relay: Only relay candidates (TURN). Use when relay works.
- * - all: Direct + relay. If relay fails, auto-switch tries "all" as fallback.
+ * LEGACY WEBRTC / MEDIASOUP SFU — DISABLED (Replaced by ZEGOCLOUD)
+ * Handler for TURN relay / all — only referenced by disabled mediasoup services.
+ * Original: Force TURN relay or allow all (relay | all).
  */
 export type IceTransportPolicy = 'relay' | 'all';
 

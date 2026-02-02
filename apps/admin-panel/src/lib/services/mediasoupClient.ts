@@ -1,7 +1,7 @@
 /**
- * Mediasoup Client Service
- * 
- * High-level wrapper around mediasoup-client for SFU (Selective Forwarding Unit) functionality.
+ * LEGACY WEBRTC / MEDIASOUP SFU — DISABLED (Replaced by ZEGOCLOUD)
+ * Mediasoup Client Service — not used by admin panel; admin uses ZEGOCLOUD UI Kit only.
+ * Original: High-level wrapper around mediasoup-client for SFU functionality.
  * This service handles:
  * - Device initialization and RTP capabilities
  * - Transport creation (send/receive)
@@ -48,7 +48,7 @@ export interface MediasoupClientCallbacks {
 }
 
 /** Force TURN relay in restricted networks. Not optional. */
-const FORCE_TURN_RELAY = true;
+const FORCE_TURN_RELAY = false; // Allow direct connection (iceTransportPolicy: 'all')
 
 export class MediasoupClient {
   private device: mediasoupClient.types.Device | null = null;

@@ -1,7 +1,9 @@
 /**
- * FIXED MediaSoup Consumer Service (Admin Panel)
- * All critical, moderate, and minor issues resolved
- * 🔍 Enhanced with WebRTC internal logging
+ * LEGACY WEBRTC / MEDIASOUP SFU — DISABLED (Replaced by ZEGOCLOUD)
+ * This file is kept for type exports (MediasoupConfig, TransportState) and stub behavior.
+ * All active WebRTC/mediasoup logic is disabled; admin panel uses ZEGOCLOUD UI Kit only.
+ *
+ * Original: FIXED MediaSoup Consumer Service (Admin Panel), WebRTC internal logging.
  */
 
 import * as mediasoupClient from 'mediasoup-client';
@@ -42,9 +44,9 @@ interface PendingRequest {
 
 const MAX_RETRY_ATTEMPTS = 3;
 
-/** Use direct connection (faster on mobile/unrestricted networks). Set true only when UDP is blocked (e.g. corporate/ISP). */
-const FORCE_TURN_RELAY = false;
-const ENABLE_AUTO_SWITCH = true; // If relay fails, auto-switch to 'all' (host+srflx+relay) as fallback
+/** Force TURN relay on admin panel to fix ICE host failure on GCP (bypass broken cloud host routing). Admin only — do NOT force for producers. */
+const FORCE_TURN_RELAY = true;
+const ENABLE_AUTO_SWITCH = false;
 
 export class MediasoupConsumerService {
   private ws: WebSocket | null = null;
@@ -60,21 +62,16 @@ export class MediasoupConsumerService {
   private consumingProducers = new Set<string>();
 
   private transportReady = false;
+  /** INVARIANT: true only when recvTransport.connectionState === 'connected'. Consume/resume only when true (except single bootstrap). */
+  private recvTransportConnected = false;
   private processingQueue = false;
   /** True after we've consumed one producer to bootstrap the transport (trigger connect). */
   private isConnecting = false;
   private statsMonitoringInterval: NodeJS.Timeout | null = null;
   private consumers = new Map<string, mediasoupClient.types.Consumer>();
   private trackMonitoringIntervals = new Map<string, NodeJS.Timeout>();
-  /** Resume only after transport is connected; queue consumer IDs until then */
+  /** Resume only after transport is connected (legacy flush when state → connected). */
   private pendingResumeConsumerIds = new Set<string>();
-  /** Resolved when recv transport connect callback has run (DTLS params sent). Do not consume until this is resolved. */
-  private _resolveRecvTransportReady!: () => void;
-  private recvTransportReady = new Promise<void>((resolve) => {
-    this._resolveRecvTransportReady = resolve;
-  });
-  /** True after connect handler has called callback() — DTLS params sent. */
-  private hasConnectCompleted = false;
   /** Stored for auto-switch: re-create device with different policy. */
   private routerRtpCapabilities: any = null;
   /** Prevent infinite retry: only auto-switch once from relay → all. */
@@ -84,6 +81,7 @@ export class MediasoupConsumerService {
   private onConsumerCallback?: (consumer: mediasoupClient.types.Consumer) => void;
   private onTransportStateChange?: (state: TransportState) => void;
   private onErrorCallback?: (error: Error) => void;
+  private onStreamEndedCallback?: () => void;
 
   private transportState: TransportState = {
     connectionState: 'new',
@@ -114,6 +112,10 @@ export class MediasoupConsumerService {
     this.onErrorCallback = cb;
   }
 
+  onStreamEnded(cb: () => void) {
+    this.onStreamEndedCallback = cb;
+  }
+
   getTransportState(): TransportState {
     return { ...this.transportState };
   }
@@ -123,6 +125,12 @@ export class MediasoupConsumerService {
   /* ---------------------------------- */
 
   async connect() {
+    // LEGACY WEBRTC / MEDIASOUP SFU — DISABLED (Replaced by ZEGOCLOUD). No active engine.
+    this.isConnecting = false;
+    this.onErrorCallback?.(new Error('Legacy WebRTC/mediasoup disabled. Admin uses ZEGOCLOUD for live viewing.'));
+    return;
+
+    // ————— DISABLED: mediasoup WebSocket/Device/transport logic below (dead code) —————
     if (this.isConnecting) {
       console.warn('⚠️ Already connecting, skipping duplicate connection');
       return;
@@ -248,29 +256,36 @@ export class MediasoupConsumerService {
 
       if (this.consumedProducerIds.has(producerId) || this.consumingProducers.has(producerId)) return;
 
-      // 🔥 Consume immediately if transport is connected, otherwise consume first to trigger connect
-      if (this.transportReady && this.recvTransport?.connectionState === 'connected') {
-        console.log('📹 Consuming on newProducer (transport connected):', kind, producerId);
-        this.consumeProducer(producerId, kind).catch(err => {
-          console.error('❌ Consume on newProducer failed:', err);
-          this.producerQueue.push({ producerId, kind, retryCount: 0 });
-          this.consumeAllProducers().catch(e => console.error('❌ Error consuming queue:', e));
-        });
+      // ✅ INVARIANT: Queue first; never consume here. Consume only in flushPendingConsumes when connected.
+      this.producerQueue.push({ producerId, kind, retryCount: 0 });
+      if (!this.recvTransportConnected) {
+        console.log(`⏳ Queued producer ${producerId} (transport not connected) — will consume when connected`);
         return;
       }
+      console.log('📹 Transport connected — flushing pending consumes for new producer:', kind, producerId);
+      this.processProducerQueue().catch(e => console.error('❌ Error consuming queue:', e));
+    }
 
-      // Queue producer
-      this.producerQueue.push({ producerId, kind, retryCount: 0 });
-      
-      // 🔥 If this is the first producer and transport not connected yet, consume it to trigger connect callback
-      if (this.recvTransport && !this.hasConnectCompleted && this.producerQueue.length === 1) {
-        console.log('🚀 Consuming first producer to trigger DTLS connect:', kind, producerId);
-        this.consumeProducer(producerId, kind).catch(err => {
-          console.error('❌ First consume failed (will retry when connected):', err);
-        });
-      } else {
-        console.log(`⏳ Queued producer ${producerId} - will consume when transport connects`);
+    if (msg.type === 'producerClosed') {
+      const producerId = msg.data?.producerId;
+      if (producerId) {
+        const consumer = Array.from(this.consumers.values()).find(c => c.producerId === producerId);
+        if (consumer) {
+          try { consumer.close(); } catch (_) {}
+          this.consumers.delete(consumer.id);
+          this.consumedProducerIds.delete(producerId);
+        }
+        console.log('🔌 Producer closed:', producerId);
+        if (this.consumers.size === 0) {
+          console.log('⏳ All producers closed – stream ended');
+          this.onStreamEndedCallback?.();
+        }
       }
+    }
+
+    if (msg.type === 'streamEnded' || msg.type === 'roomClosed') {
+      console.log('🔌 Stream/room ended from server:', msg.type);
+      this.onStreamEndedCallback?.();
     }
   }
 
@@ -492,22 +507,20 @@ export class MediasoupConsumerService {
       // 3. wait for connectionstatechange === 'connected'
       // 4. THEN consume remaining producers (in connectionstatechange handler)
       // ICE: Do NOT assume ICE starts automatically — we explicitly wait for connectionstatechange.
-      // 🔥 CRITICAL: Consume first producer immediately to trigger connect callback
-      // The connect callback ONLY fires when recvTransport.consume() is called
+      // INVARIANT: Only one consume when state is 'new' — bootstrap to trigger connect (mediasoup requires this).
+      // All other consumes happen in flushPendingConsumes when state === 'connected'.
       if (this.recvTransport) {
         this.enableVerboseWebRtcLogging();
         if (this.producerQueue.length > 0) {
-          console.log(`🔥 Transport created with ${this.producerQueue.length} queued producers - consuming first to trigger ICE/DTLS`);
+          console.log(`🔥 Transport created with ${this.producerQueue.length} queued producers - single bootstrap consume to trigger ICE/DTLS`);
           const firstProducer = this.producerQueue.shift()!;
-          console.log('🚀 Consuming first producer to trigger connect callback:', firstProducer.kind, firstProducer.producerId);
-          // This consume() call will trigger recvTransport.consume() which fires the connect callback
-          // The connect callback sends DTLS params, then connectionstatechange fires 'connected', then we consume remaining
-          this.consumeProducer(firstProducer.producerId, firstProducer.kind).catch(err => {
-            console.error('❌ First consume failed:', err);
+          console.log('🚀 Bootstrap consume (state=new) to trigger connect callback:', firstProducer.kind, firstProducer.producerId);
+          this.consumeProducer(firstProducer.producerId, firstProducer.kind, { allowBootstrapConsume: true }).catch(err => {
+            console.error('❌ Bootstrap consume failed:', err);
             this.producerQueue.unshift(firstProducer); // Re-queue on failure
           });
         } else {
-          console.log('✅ Transport created, no producers queued yet (will trigger connect on first newProducer)');
+          console.log('✅ Transport created, no producers queued yet (will consume on first newProducer when connected)');
         }
       }
 
@@ -727,9 +740,7 @@ export class MediasoupConsumerService {
           dtlsParameters
         });
         callback();
-        this.hasConnectCompleted = true;
-        this._resolveRecvTransportReady();
-        console.log('✅ [CONNECT] recv transport — DTLS connected (callback done). NOW safe to consume.');
+        console.log('✅ [CONNECT] recv transport — DTLS connected (callback done).');
       } catch (error) {
         console.error('❌ Transport connect failed:', error);
         errback(error as Error);
@@ -750,16 +761,17 @@ export class MediasoupConsumerService {
     this.recvTransport.on('connectionstatechange', async (state) => {
       const oldState = this.transportState.connectionState;
       this.transportState.connectionState = state;
-      // ICE: Do NOT assume ICE starts automatically — always listen and wait for this event.
-      console.log('🔗 [ICE] connectionstatechange:', oldState, '→', state);
+      console.log('[RECV TRANSPORT STATE]', state);
       if (state === 'connected') {
         clearConnectingIceMonitor();
-        console.log('✅ Transport fully connected (ICE + DTLS); NOW consuming remaining producers');
+        console.log('[CONNECTION] Transport', this.recvTransport!.id, '(recv) connection state: connected');
+        console.log('✅ Recv transport connected — safe to consume');
         this.transportReady = true;
+        this.recvTransportConnected = true;
         this.logSelectedIceCandidateType();
         this.verifyInboundRtpAndReceivers();
 
-        // Resume consumers that were created before transport was connected
+        // Flush pending resumes — ONLY after connected (success signal for VM logs)
         if (this.pendingResumeConsumerIds.size > 0) {
           const ids = Array.from(this.pendingResumeConsumerIds);
           this.pendingResumeConsumerIds.clear();
@@ -770,14 +782,14 @@ export class MediasoupConsumerService {
                 peerId: this.peerId,
                 consumerId
               });
-              console.log('▶️ Consumer resumed after connected:', consumerId);
+              console.log('[RESUME] ✅ Consumer', consumerId, 'resumed');
             } catch (err) {
               console.error('❌ Failed to resume consumer after connected:', consumerId, err);
             }
           }
         }
 
-        // 🔥 FIX: Process producer queue when transport becomes connected (fallback)
+        // Flush pending consumes — ONLY when connected (invariant)
         if (queueProcessTimeout) {
           clearTimeout(queueProcessTimeout);
         }
@@ -796,6 +808,7 @@ export class MediasoupConsumerService {
         console.error('❌ Connection state: failed');
         console.error('❌ This usually means ICE connectivity checks are failing');
         this.transportReady = false;
+        this.recvTransportConnected = false;
 
         // Log ICE state immediately so we have it before any disconnect/cleanup.
         const pc = this.getPeerConnection();
@@ -823,11 +836,14 @@ export class MediasoupConsumerService {
         }
       } else if (state === 'closed') {
         clearConnectingIceMonitor();
-        console.warn('⚠️ Transport closed');
+        console.warn('⚠️ Transport closed – stream ended');
         this.transportReady = false;
+        this.recvTransportConnected = false;
+        this.onStreamEndedCallback?.();
       } else if (state === 'connecting') {
         console.log('🔄 Transport connecting...');
         this.transportReady = false;
+        this.recvTransportConnected = false;
         // Log ICE state every 1s while connecting so we see progression before failed (even if disconnect happens).
         clearConnectingIceMonitor();
         connectingIceMonitorInterval = setInterval(() => {
@@ -843,6 +859,7 @@ export class MediasoupConsumerService {
         console.warn('⚠️ Connection state: disconnected');
         console.warn('⚠️ ICE connection may have failed');
         this.transportReady = false;
+        this.recvTransportConnected = false;
         clearConnectingIceMonitor();
         this.monitorIceCandidatePairs().catch(err => {
           console.error('❌ Error monitoring ICE pairs:', err);
@@ -870,9 +887,6 @@ export class MediasoupConsumerService {
     // 'connected' means ICE + DTLS handshake completed successfully
 
     console.log('✅ Receive transport created:', this.recvTransport.id);
-    
-    // Mark transport as ready for consuming
-    this.transportReady = true;
   }
 
   /**
@@ -921,10 +935,7 @@ export class MediasoupConsumerService {
 
     // 3. Reset state
     this.transportReady = false;
-    this.hasConnectCompleted = false;
-    this.recvTransportReady = new Promise<void>((resolve) => {
-      this._resolveRecvTransportReady = resolve;
-    });
+    this.recvTransportConnected = false;
     this.consumedProducerIds.clear();
     this.consumingProducers.clear();
     this.pendingResumeConsumerIds.clear();
@@ -1018,21 +1029,20 @@ export class MediasoupConsumerService {
       return;
     }
 
-    if (!this.transportReady || !this.recvTransport) {
-      console.log('⏸️ Transport not ready, waiting for connected...', {
-        transportReady: this.transportReady,
+    if (!this.recvTransportConnected || !this.recvTransport) {
+      console.log('⏸️ Transport not connected, waiting...', {
+        recvTransportConnected: this.recvTransportConnected,
         hasTransport: !!this.recvTransport
       });
       return;
     }
 
-    // 🔥 Only process queue when transport is connected (avoids renegotiation storm)
-    const transportState = this.recvTransport.connectionState;
-    if (transportState !== 'connected') {
-      console.log(`⏸️ Skipping queue — transport state: ${transportState} (waiting for connected)`);
+    // INVARIANT: Consume ONLY when recvTransport.connectionState === 'connected'
+    if (this.recvTransport.connectionState !== 'connected') {
+      console.log(`⏸️ Skipping queue — transport state: ${this.recvTransport.connectionState} (waiting for connected)`);
       return;
     }
-    console.log(`🔄 Processing queue (transport state: ${transportState})`);
+    console.log(`🔄 flushPendingConsumes (transport connected): ${this.producerQueue.length} producer(s)`);
 
     this.processingQueue = true;
 
@@ -1075,9 +1085,16 @@ export class MediasoupConsumerService {
   /* ---------------------------------- */
 
   /**
-   * Consume one producer. ✅ CORE RULE: Do NOT send consume request until recv transport has completed connect (DTLS).
+   * Consume one producer.
+   * INVARIANT (enforced on server): Never send consume unless recvTransport.connectionState === 'connected'.
+   * Server rejects with: "Transport not connected (state: <state>). Wait for connectionstatechange 'connected' before consuming."
+   * Exception: exactly one bootstrap consume when state === 'new' (to trigger connect callback). Use allowBootstrapConsume: true only from joinRoom.
    */
-  private async consumeProducer(producerId: string, kind: 'audio' | 'video') {
+  private async consumeProducer(
+    producerId: string,
+    kind: 'audio' | 'video',
+    options?: { allowBootstrapConsume?: boolean }
+  ) {
     if (!this.recvTransport || !this.device) {
       throw new Error('Transport or device not ready');
     }
@@ -1085,9 +1102,13 @@ export class MediasoupConsumerService {
     if (transportState === 'failed' || transportState === 'closed') {
       throw new Error(`Transport is ${transportState}, cannot consume`);
     }
-    // ✅ Wait for DTLS connect before sending consume request (except first consume which triggers connect).
-    if (this.hasConnectCompleted) {
-      await this.recvTransportReady;
+    // INVARIANT: consume only when connected, or single bootstrap when 'new'
+    if (transportState === 'connected') {
+      // OK — normal path
+    } else if (transportState === 'new' && options?.allowBootstrapConsume === true) {
+      // OK — single bootstrap to trigger connect (mediasoup requires one consume to fire connect)
+    } else {
+      throw new Error(`Consume only when transport is connected (current: ${transportState}). No exceptions except single bootstrap.`);
     }
     console.log(`🎬 Attempting to consume ${kind} (transport state: ${transportState})`);
     this.consumingProducers.add(producerId);
@@ -1124,6 +1145,11 @@ export class MediasoupConsumerService {
         rtpParameters: data.rtpParameters
       });
       console.log('[CONSUME] Consumer created');
+      console.log('[CONSUME STATE]', {
+        consumerId: consumer.id,
+        paused: consumer.paused,
+        transportState: this.recvTransport?.connectionState ?? 'unknown'
+      });
 
       // 🔥 COMPREHENSIVE WEBRTC INTERNAL DEBUGGING
       console.log(`\n${'='.repeat(70)}`);
@@ -1151,6 +1177,16 @@ export class MediasoupConsumerService {
       this.consumers.set(consumer.id, consumer);
       this.enableTrackDebugging(consumer.track, kind, consumer.id);
 
+      consumer.track.onended = () => {
+        console.log('🔌 Track ended:', kind, consumer.id);
+        this.consumers.delete(consumer.id);
+        this.consumedProducerIds.delete(producerId);
+        if (this.consumers.size === 0) {
+          console.log('⏳ All tracks ended – stream ended');
+          this.onStreamEndedCallback?.();
+        }
+      };
+
       // ✅ MANDATORY CONSUME FLOW (B): consume() → attach track to MediaStream → set video.srcObject → resumeConsumer
       const stream = new MediaStream([consumer.track]);
       console.log(`📊 Stream Verification:`, {
@@ -1161,14 +1197,13 @@ export class MediasoupConsumerService {
       });
       this.onStreamCallback?.(stream, kind);
       this.onConsumerCallback?.(consumer);
-      // Handler must set video.srcObject in callback; then we resume
-      if (this.recvTransport?.connectionState === 'connected') {
+      if (this.recvTransportConnected) {
         await this.send('resumeConsumer', {
           roomId: this.config.roomId,
           peerId: this.peerId,
           consumerId: consumer.id
         });
-        console.log(`▶️ Consumer resumed for ${kind}`);
+        console.log('[RESUME] ✅ Consumer', consumer.id, 'resumed');
       } else {
         this.pendingResumeConsumerIds.add(consumer.id);
         console.log(`⏳ Consumer ${kind} created; will resume when transport is connected`);
@@ -1183,13 +1218,13 @@ export class MediasoupConsumerService {
       // 🔥 EDGE WEBRTC INTERNAL DEBUG: Start monitoring this track
       this.startTrackReceptionMonitoring(consumer.track, kind, consumer.id);
       
-      // Request keyframe immediately (no delay — minimal time to live)
+      // Request keyframe immediately after resume (success signal for VM logs)
       if (kind === 'video') {
         this.send('requestKeyFrame', {
           roomId: this.config.roomId,
           peerId: this.peerId,
           consumerId: consumer.id
-        }).catch(() => {});
+        }).then(() => console.log('[KEYFRAME] Requested after resume')).catch(() => {});
       }
       setTimeout(() => this.getWebRtcStats().catch(() => {}), 2000);
       
@@ -1332,16 +1367,13 @@ export class MediasoupConsumerService {
       this.ws = null;
     }
 
-    // 7. Clear state
+    // 7. Clear state (including pending resumes — no resume sent twice)
     this.producerQueue = [];
     this.consumedProducerIds.clear();
     this.consumingProducers.clear();
-    this.hasConnectCompleted = false;
-    this.recvTransportReady = new Promise<void>((resolve) => {
-      this._resolveRecvTransportReady = resolve;
-    });
-
+    this.pendingResumeConsumerIds.clear();
     this.transportReady = false;
+    this.recvTransportConnected = false;
     this.processingQueue = false;
     this.isConnecting = false;
     this.hasAutoSwitched = false;

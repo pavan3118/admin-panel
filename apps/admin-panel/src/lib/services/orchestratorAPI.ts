@@ -1,7 +1,7 @@
 /**
  * Orchestrator API Service
  * 
- * Handles communication with the orchestrator-new Edge Function.
+ * Handles communication with the smart-function Edge Function.
  * Uses the existing Supabase orchestrator endpoint with path-based routing.
  */
 
@@ -86,9 +86,26 @@ export interface SOSEvent {
   metadata?: any;
 }
 
+/**
+ * Active session shape returned by orchestrator (source of truth).
+ * POST with action get_active_sos → { success, active_sessions, count }.
+ * Use sosId (full UUID) for token request; use roomId (sos_<uuid>) for ZEGO join.
+ */
+export interface OrchestratorActiveSession {
+  sosId: string;
+  userId: string;
+  roomId: string;
+  mediasoupRoomId?: string;
+  status: 'ACTIVE' | 'ENDED';
+  createdAt: string;
+  lastHeartbeat: string;
+  producerUserId: string | null;
+  consumers: string[];
+}
+
 export class OrchestratorAPIService {
   private config: OrchestratorConfig;
-  private readonly ORCHESTRATOR_ENDPOINT = 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/orchestrator-new';
+  private readonly ORCHESTRATOR_ENDPOINT = 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/smart-function';
   // Use anon key from environment variable with fallback (anon keys are safe to expose in client)
   private readonly AUTH_TOKEN = typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY 
     ? import.meta.env.VITE_SUPABASE_ANON_KEY 
@@ -102,23 +119,29 @@ export class OrchestratorAPIService {
   }
 
   /**
-   * Get headers for API requests
-   * ✅ FIXED: Always gets fresh token with auto-refresh
+   * Get headers for API requests.
+   * When VITE_ORCHESTRATOR_AUTH_TOKEN is set, use it (backend expects this when ORCHESTRATOR_AUTH_TOKEN secret is set).
+   * Otherwise use Supabase user session token. 401 = auth rejected — set env or leave backend secret unset.
    */
   private async getHeaders(): Promise<HeadersInit> {
-    // ✅ FIX: Always get fresh token (never cache)
+    const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {};
+    const orchestratorAuthToken = (env as any).VITE_ORCHESTRATOR_AUTH_TOKEN?.trim?.();
+
     let authToken: string;
-    
-    try {
-      // Use getValidToken helper which handles refresh automatically
-      const { getValidToken } = await import('@/lib/utils/authUtils');
-      authToken = await getValidToken();
-      console.log('🔑 Using fresh user session token for orchestrator request');
-    } catch (error) {
-      console.error('❌ Error getting valid token:', error);
-      // Fallback to anon key only if we can't get user token
-      authToken = this.config.apiKey || this.AUTH_TOKEN;
-      console.warn('⚠️ Falling back to anon key');
+
+    if (orchestratorAuthToken) {
+      authToken = orchestratorAuthToken;
+      console.log('🔑 Using VITE_ORCHESTRATOR_AUTH_TOKEN for orchestrator request');
+    } else {
+      try {
+        const { getValidToken } = await import('@/lib/utils/authUtils');
+        authToken = await getValidToken();
+        console.log('🔑 Using Supabase session token for orchestrator request');
+      } catch (error) {
+        console.error('❌ Error getting valid token:', error);
+        authToken = this.config.apiKey || this.AUTH_TOKEN;
+        console.warn('⚠️ Falling back to anon key');
+      }
     }
 
     const headers: HeadersInit = {
@@ -130,7 +153,7 @@ export class OrchestratorAPIService {
   }
 
   /**
-   * Make request to orchestrator-new Edge Function
+   * Make request to smart-function Edge Function
    * ✅ UPDATED: Now ensures valid auth before making request
    * ✅ FIXED: Don't redirect if already on protected route (prevents redirect loops)
    */
@@ -200,15 +223,23 @@ export class OrchestratorAPIService {
       if (!response.ok) {
         const errorText = await response.text();
         console.error(`❌ [${requestId}] Orchestrator error: HTTP ${response.status}`, errorText);
-        
-        // ✅ FIXED: Handle 401 errors specifically
+
+        // Handle 401
         if (response.status === 401) {
           console.error('❌ Authentication failed (401) - token may be expired or invalid');
           const error = new Error(`Authentication failed (401): ${errorText || 'Please login again'}`);
           (error as any).statusCode = 401;
           throw error;
         }
-        
+
+        // Handle 403 "SOS is cancelled or ended" — no token for inactive SOS
+        if (response.status === 403 && /SOS is cancelled or ended|cancelled or ended/i.test(errorText)) {
+          const error = new Error('This SOS is no longer active (cancelled or ended).');
+          (error as any).statusCode = 403;
+          (error as any).code = 'SOS_ENDED_OR_CANCELLED';
+          throw error;
+        }
+
         throw new Error(`HTTP ${response.status}: ${errorText}`);
       }
 
@@ -314,6 +345,45 @@ export class OrchestratorAPIService {
       return [];
     } catch (error) {
       console.error('❌ Error fetching active SOS from orchestrator:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Get active SOS sessions from orchestrator (source of truth).
+   * Contract: POST smart-function with action get_active_sos → { success, active_sessions, count }.
+   * Each session: sosId (36-char UUID), roomId (sos_<uuid>). Use sosId for token; roomId for ZEGO join.
+   * Returns sessions normalized to snake_case (sos_id, room_id) for compatibility with existing dashboard.
+   */
+  async getActiveSessionsFromOrchestrator(): Promise<SOSSession[]> {
+    try {
+      const result = await this.makeRequest('get_active_sos', {});
+      const list = result?.active_sessions ?? result?.data?.active_sessions ?? (Array.isArray(result?.data) ? result.data : []);
+      if (!Array.isArray(list)) {
+        console.warn('⚠️ Orchestrator get_active_sos: active_sessions not an array', result);
+        return [];
+      }
+      const sessions: SOSSession[] = list.map((s: OrchestratorActiveSession | Record<string, unknown>) => {
+        const sosId = (s as OrchestratorActiveSession).sosId ?? (s as Record<string, unknown>).sos_id as string;
+        const roomId = (s as OrchestratorActiveSession).roomId ?? (s as Record<string, unknown>).room_id as string;
+        const userId = (s as OrchestratorActiveSession).userId ?? (s as Record<string, unknown>).user_id as string;
+        const status = ((s as OrchestratorActiveSession).status ?? (s as Record<string, unknown>).status as string) || 'ACTIVE';
+        const createdAt = (s as OrchestratorActiveSession).createdAt ?? (s as Record<string, unknown>).created_at as string;
+        const lastHeartbeat = (s as OrchestratorActiveSession).lastHeartbeat ?? (s as Record<string, unknown>).last_heartbeat as string;
+        return {
+          sos_id: sosId,
+          user_id: userId,
+          room_id: roomId,
+          status: status as 'ACTIVE' | 'ENDED',
+          created_at: createdAt ?? new Date().toISOString(),
+          activated_at: createdAt ?? new Date().toISOString(),
+          last_heartbeat: lastHeartbeat ?? new Date().toISOString(),
+        };
+      });
+      console.log(`✅ [Orchestrator] Active sessions (source of truth): ${sessions.length}`);
+      return sessions;
+    } catch (error) {
+      console.warn('⚠️ Orchestrator get_active_sos failed, will fall back to DB:', error);
       throw error;
     }
   }
@@ -435,6 +505,58 @@ export class OrchestratorAPIService {
       }
     } catch (error) {
       console.error('❌ Error fetching SOS stream info:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Normalize sosId to full 36-char UUID before sending to backend.
+   * Token endpoint expects sosId = full UUID; wrong prefix strip (e.g. slice(5)) causes 404.
+   * Kept here to avoid circular import from zegoAdminRTC.
+   */
+  private static normalizeSosIdForToken(sosId: string): string {
+    const id = String(sosId).trim();
+    if (id.startsWith('sos_stream_')) return id.slice(11);
+    if (id.startsWith('sos_')) return id.slice(4);
+    if (id.startsWith('sos-')) return id.slice(4);
+    return id;
+  }
+
+  /**
+   * Get ZEGOCLOUD raw token for admin viewer (Orchestrator as token provider).
+   * Express SDK uses raw token in loginRoom. POST with action rtc/zego/token. Request body: { userId, role: 'admin', sosId }.
+   * sosId is normalized to full UUID (sos_stream_/sos_/sos- stripped) so backend never gets truncated ID.
+   * Response (edge function): { token, room_id?, roomId?, expiresAt? }. room_id/roomId = sos_<uuid>.
+   * Admin app must use response.room_id or response.roomId when calling ZEGO joinRoom — not sos-<uuid>.
+   */
+  async getZegoToken(sosId: string, userId: string): Promise<{ token: string; roomId?: string }> {
+    try {
+      const normalizedSosId = OrchestratorAPIService.normalizeSosIdForToken(sosId);
+      console.log(`🔑 [Orchestrator] Requesting ZEGO token (sosId=${normalizedSosId}, userId=${userId})`);
+      const result = await this.makeRequest('rtc/zego/token', {
+        userId,
+        role: 'admin',
+        sosId: normalizedSosId,
+      });
+      const token = result?.token ?? result?.kitToken ?? result?.data?.token;
+      if (!token || typeof token !== 'string') {
+        throw new Error('Orchestrator did not return a valid ZEGO token');
+      }
+      // Edge function returns room_id / roomId (sos_<uuid>); use this for ZEGO join
+      const roomId =
+        result?.room_id ?? result?.roomId ?? result?.data?.room_id ?? result?.data?.roomId;
+      const roomIdStr =
+        roomId != null && typeof roomId === 'string' ? roomId.trim() : undefined;
+      if (result?.expiresAt != null) {
+        console.log(
+          `✅ [Orchestrator] ZEGO token received (sosId=${normalizedSosId}, roomId=${roomIdStr ?? 'n/a'}, expiresAt=${result.expiresAt})`
+        );
+      } else {
+        console.log(`✅ [Orchestrator] ZEGO token received (sosId=${normalizedSosId}, roomId=${roomIdStr ?? 'n/a'})`);
+      }
+      return { token, roomId: roomIdStr };
+    } catch (error) {
+      console.error('❌ [Orchestrator] Error fetching ZEGO token:', error);
       throw error;
     }
   }
@@ -696,7 +818,7 @@ export class OrchestratorAPIService {
 
 // Default orchestrator config
 export const DEFAULT_ORCHESTRATOR_CONFIG: OrchestratorConfig = {
-  url: 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/orchestrator-new',
+  url: 'https://odkvcbnsimkhpmkllngo.supabase.co/functions/v1/smart-function',
   apiKey: typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY 
     ? import.meta.env.VITE_SUPABASE_ANON_KEY 
     : 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9ka3ZjYm5zaW1raHBta2xsbmdvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTIyNTI2MzIsImV4cCI6MjA2NzgyODYzMn0.xHYXF_zuh_YpASkEfd55AtV_hjoEnh0j8RRiNaVL29k',

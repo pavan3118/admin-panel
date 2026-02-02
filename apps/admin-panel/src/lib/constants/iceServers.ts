@@ -1,9 +1,7 @@
 /**
- * ICE servers for WebRTC — ALL clients must include this (admin, user, responder).
- * Double-check: every client uses this config.
- *
- * Required entry: TURNS on 443 (works when UDP/other ports blocked).
- * Recommended full set: STUN + TURN UDP 3478 + TURNS TCP 443.
+ * LEGACY WEBRTC / MEDIASOUP SFU — DISABLED (Replaced by ZEGOCLOUD)
+ * ICE servers — only referenced by disabled mediasoup services. Admin uses ZEGOCLOUD only.
+ * Original: ICE servers for WebRTC (STUN + TURN). Required TURNS 443.
  */
 export const TURN_TLS_443: RTCIceServer = {
   urls: 'turns:turn.advancesos.in:443?transport=tcp',
